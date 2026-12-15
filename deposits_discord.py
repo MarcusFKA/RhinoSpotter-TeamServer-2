@@ -359,6 +359,15 @@ def link(session, account, discord_id):
         return False
 
     account.discord_id = str(discord_id)
+    # The name this login came in with is the account's main name (a session needs one to be a
+    # commander at all, and the sharing rules read it).
+    commander = session.scalar(sa.select(deposits_orm.Commander)
+                               .where(deposits_orm.Commander.account_id == account.id)
+                               .order_by(deposits_orm.Commander.id))
+    if commander is not None and not commander.is_main:
+        for other in session.scalars(sa.select(deposits_orm.Commander)
+                                     .where(deposits_orm.Commander.account_id == account.id)):
+            other.is_main = other.id == commander.id
 
     return True
 
@@ -372,8 +381,11 @@ def new_state():
 def state_cookie(response, state):
     """The state in a short-lived cookie: SameSite=Lax so it comes back with Discord's redirect,
     HttpOnly so no script reads it."""
-    response.set_cookie(STATE_COOKIE, state, max_age=STATE_MAX_AGE_S, httponly=True,
-                        samesite='lax', path='/', secure=deposits_auth.SESSION_SECURE)
+    # Quoted like a cookie value: the state carries the way back ("state|/next"), and a pipe
+    # (or the commas of a JSON value) may not reach the client as an escape.
+    response.set_cookie(STATE_COOKIE, urllib.parse.quote(state), max_age=STATE_MAX_AGE_S,
+                        httponly=True, samesite='lax', path='/',
+                        secure=deposits_auth.SESSION_SECURE)
 
     return response
 
@@ -579,8 +591,12 @@ def pending_cookie(response, discord_id, roles):
     """Remember, in a short-lived cookie, who just logged in with Discord and what roles it has:
     the page after the login may still ask "do you have an account here?" without asking Discord
     again."""
-    value = json.dumps({'id': str(discord_id), 'roles': [str(r) for r in roles or []],
-                        'until': int(time.time()) + PENDING_MAX_AGE_S}, separators=(',', ':'))
+    # Compact JSON, then quoted the way a cookie value is: the commas inside would otherwise
+    # reach the client as \054 and the page after the login would not find the cookie.
+    value = urllib.parse.quote(json.dumps({'id': str(discord_id),
+                                          'roles': [str(r) for r in roles or []],
+                                          'until': int(time.time()) + PENDING_MAX_AGE_S},
+                                         separators=(',', ':')))
 
     response.set_cookie(PENDING_COOKIE, value, max_age=PENDING_MAX_AGE_S, httponly=True,
                         samesite='lax', path='/', secure=deposits_auth.SESSION_SECURE)
@@ -596,7 +612,7 @@ def pending(request):
         return None, []
 
     try:
-        data = json.loads(raw)
+        data = json.loads(urllib.parse.unquote(raw))
         if int(data.get('until', 0)) < time.time():
             return None, []
 

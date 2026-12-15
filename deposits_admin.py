@@ -391,6 +391,11 @@ async def guard(request, call_next):
     upload = _is_upload(request)
     refused = _refusal(request, upload)
 
+    # Not request.url.path: that one is parsed from the Host header, too. Taken before the body
+    # is read: starlette's body reader replaces the scope with the received message, which has no
+    # 'path' - reading the form first made every such request look like an upload path.
+    path = request.scope['path']
+
     # One read of the body per request; the views take their fields from here (never a second
     # `await request.form()`: starlette refuses it).
     request.state.form = {}
@@ -399,9 +404,6 @@ async def guard(request, call_next):
             request.state.form = dict(await request.form())
         except Exception:                       # a broken body: the view answers it
             request.state.form = {}
-
-    # Not request.url.path: that one is parsed from the Host header, too.
-    path = request.scope['path']
     links = ('/key/', '/migrate/')
     # /join: registration without a session (it makes an account that waits for approval).
     # /discord/login and its callback: a visitor without a session comes in that way.

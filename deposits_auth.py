@@ -156,9 +156,14 @@ def login(session, account, client=None):
     now = _now()
     token = secrets.token_hex(32)
     csrf = secrets.token_hex(32)
+    # The account's main commander name: the session carries it, so a login is a commander for
+    # the guard (`logged_in`) and the upload API, not only a row in the accounts table.
+    main = session.scalar(sa.select(deposits_orm.Commander.id)
+                          .where(deposits_orm.Commander.account_id == account.id,
+                                 deposits_orm.Commander.is_main.is_(True)))
     row = deposits_orm.Session(token_hash=_token_hash(token), account_id=account.id,
-                               csrf_hash=_token_hash(csrf), created_time=now, seen_time=now,
-                               client=short_client(client))
+                               commander_id=main, csrf_hash=_token_hash(csrf),
+                               created_time=now, seen_time=now, client=short_client(client))
     session.add(row)
     session.flush()
     deposits_util.audit(session, 'login', account_id=account.id, actor=account.name,

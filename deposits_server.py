@@ -20,6 +20,7 @@ import sqlalchemy.orm
 
 import deposits_admin
 import deposits_config
+import deposits_discord
 import deposits_log
 import deposits_orm
 import deposits_sharing
@@ -581,6 +582,11 @@ def store(session, commander, fields, now):
         deposits_sharing.apply_default(session, commander, deposit, now)
         session.flush()
 
+    if created:
+        logger.info(f'store: new deposit {deposit.id}, account {deposit.account_id}, '
+                    f'sharing {deposit.sharing}')
+        _tell_discord(session, commander, deposit, depleted=False)
+
     return 'new' if created else 'changed'
 
 
@@ -614,6 +620,20 @@ def lift_old_marks(now):
         session.commit()
 
     return len(rows)
+
+
+def _tell_discord(session, commander, deposit, depleted):
+    """A new find or a Depleted mark to the Discord webhooks of the spotter's groups
+    and the team server. Best effort: a webhook that fails never stops the upload."""
+    if not deposits_discord.switched_on(session):
+        return 0
+
+    try:
+        return deposits_discord.announce_find(session, commander, deposit, depleted)
+    except Exception:
+        logger.exception(f'discord: announcing deposit {deposit.id} failed')
+
+        return 0
 
 
 def _apply_depleted(deposit, commander, fields, now, created):

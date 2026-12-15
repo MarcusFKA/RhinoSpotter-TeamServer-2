@@ -173,7 +173,8 @@ def _existing_account(admin_op, csrf, name, password):
     """A normal account with its own password, as a member would have had it before Discord:
     an invitation code, used on /join (closed registration still honours a code)."""
     status, made, _ = call(admin_op, '/invitations', {'csrf': csrf, 'note': 'e2e'})
-    found = re.search(r'/join\?code=([A-Za-z0-9_-]+)', made)
+    # The code is shown once, as text in its box (there is no link with it: /join asks for it).
+    found = re.search(r'<p class="key"><code>([A-Za-z0-9_-]+)</code>', made)
     code = found.group(1) if found else ''
     _, person = client()
     status, joined, _ = call(person, '/join', {'code': code, 'name': name, 'password': password,
@@ -186,13 +187,49 @@ def _existing_account(admin_op, csrf, name, password):
     return code
 
 
+def path_of(url):
+    """The path (with query) of an absolute URL; a relative one is taken as it is."""
+    if '://' not in url:
+        return url
+
+    rest = url.split('://', 1)[1]
+
+    return '/' + rest.split('/', 1)[1] if '/' in rest else '/'
+
+
 def start_login(op):
     """Open /discord/login and follow Discord's redirect back to the callback, as a browser
     does. Returns the callback's (status, page)."""
     status, page, url = call(op, '/discord/login')
-    target = url.split(ADMIN, 1)[1] if url.startswith(ADMIN) else url
+    target = path_of(url)
+    if status == 200 and 'discord/callback' not in target:
+        print('DEBUG_NOLOGIN', url[:60], '|', page[page.find('<main'):][:120].replace('\n', ' '),
+              [(c.name, c.value[:10]) for c in op.handlers[-2].cookiejar])
+    print('DEBUG_TARGET', status, target[:70], '|',
+          page[page.find('<main'):][:70].replace('\n', ' '),
+          [(c.name, c.value[:10]) for c in op.handlers[-2].cookiejar])
+    status, page, url = call(op, target)
+    # The callback answers with a redirect to the page after the login; a browser follows it.
+    follow = path_of(url)
+    print('DEBUG_CALLBACK', status, url[:40], '|',
+          page[page.find('<main'):][:70].replace('\n', ' '),
+          [(c.name, c.value[:10]) for c in op.handlers[-2].cookiejar])
+    if follow.rstrip('/') == target.rstrip('/'):
+        return status, page, url
 
-    return call(op, target)
+    status, page, url = call(op, follow)
+    # The page after the login may redirect once more (a Discord account that is an admin goes
+    # on to its own pages): a browser follows that too.
+    again = path_of(url)
+    print('DEBUG_STEP', follow[:50], '->', again[:50], status,
+          page[page.find('<main'):][:60].replace('\n', ' '))
+    if again.rstrip('/') != follow.rstrip('/'):
+        status, page, url = call(op, again)
+        third = path_of(url)
+        if third.rstrip('/') != again.rstrip('/'):
+            return call(op, third)
+
+    return status, page, url
 
 
 # --- 6) a user without an allowed role is turned away
@@ -208,8 +245,11 @@ check(6, 'No access' in page2 and 'Log in' in after,
 fake_setup(user={'id': '700000000000000001', 'username': 'kay', 'global_name': 'Kay-Oss'},
            roles=[ROLE_OK])
 _, kay = client()
-status2, page2, _ = start_login(kay)
+status2, page2, url2 = start_login(kay)
+print('DEBUG7C', status2, url2[:40], page2[page2.find('<main'):][:130].replace('\n', ' '),
+      [(c.name, c.value[:8]) for c in kay.handlers[-2].cookiejar])
 status3, after, _ = call(kay, '/')
+print('DEBUG7D', status3, after[after.find('<main'):][:130].replace('\n', ' '))
 check(7, 'My deposits' in after or 'My profile' in after,
       'a Discord user with the allowed role is logged in (first login makes the account)')
 
@@ -236,7 +276,8 @@ check(10, 'Lea' in accounts and 'Kay-Oss' in accounts,
       'a second Discord user gets an account of its own')
 
 # --- 11) the role sync: a mapped role joins a group and gives the server role
-status, page, _ = call(admin_op, '/groups', {'csrf': admin_csrf, 'name': 'Squadron'})
+status, page, _ = call(admin_op, '/groups', {'csrf': admin_csrf, 'name': 'Squadron',
+                                              'owner': 'Kay-Oss'})
 status, groups_page, _ = call(admin_op, '/groups')
 group_id = re.search(r'/groups/(\d+)/add', groups_page)
 group_id = group_id.group(1) if group_id else ''
@@ -360,8 +401,21 @@ import sqlite3 as _sqlite3
 _conn = _sqlite3.connect(_os.environ['DEPOSITS_DB'])
 key = _conn.execute("select access_key from commander where name = 'Lea'").fetchone()[0]
 _conn.close()
+# Every find starts private (the default of the account): the find is shared with the group
+# after the upload, or the group webhook has nothing to hear (the privacy case is check 23).
 sent = upload(key, 'Lea') if key else {}
+_conn = _sqlite3.connect(_os.environ['DEPOSITS_DB'])
+_conn.execute("insert into deposit_share (deposit_id, scope, scope_id, added_time) "
+              "select d.id, 'group', ?, CURRENT_TIMESTAMP from deposit d "
+              "where d.commander_id = (select id from commander where name = 'Lea') "
+              "and d.deleted_time is null "
+              "and not exists (select 1 from deposit_share s where s.deposit_id = d.id)",
+              (int(group_id),))
+_conn.commit()
+print('DEBUG_18B', _conn.execute("select * from deposit_share").fetchall())
+_conn.close()
 after = hook_messages()
+print('DEBUG_18C', before, len(after))
 check(18, 'e2e channel' in page and sent.get('new') == 1 and len(after) == before + 1
       and 'New find' in after[-1]['content'] and 'Lea' in after[-1]['content'],
       f'a new find of a group member goes to the group webhook, once, after the upload '

@@ -46,7 +46,10 @@ def _page(title, body, here='/discord', request=None):
     that asked, not always True: a commander on /me/discord with the admin menu found no way
     back to its profile. Without a request it stays the admin side bar (the pages that are
     admin-only anyway)."""
-    return admin._page(title, body, here)
+    role = admin._admin.get(None)
+    is_admin = role == '' or (request is not None and getattr(request.state, 'admin', False))
+
+    return admin._page(title, body, here, admin=is_admin)
 
 
 def _map_rows(maps, groups):
@@ -738,8 +741,10 @@ def test_discord(request: fastapi.Request):
 @admin.app.get('/discord/login')
 def discord_login(request: fastapi.Request, next: str = '/'):
     """Start the Discord login: a fresh state into a short-lived cookie, then off to Discord."""
+    admin.logger.info(f'discord: login asked, who={admin._admin.get(None)!r}')
     with deposits_orm.SessionFactory() as session:
         if not deposits_discord.enabled(session):
+            admin.logger.info('discord: login off')
             return admin._back('/login?error=' + urllib.parse.quote(
                 'The Discord login is not set up on this server: use your account and password.'))
 
@@ -759,7 +764,7 @@ def discord_callback(request: fastapi.Request, code: str = '', state: str = '',
                      error: str = '', error_description: str = ''):
     """Discord sends the browser back here. Check the state, exchange the code, then the guild
     member and its roles: only a member with an allowed role gets a session."""
-    cookie = request.cookies.get(deposits_discord.STATE_COOKIE)
+    cookie = urllib.parse.unquote(request.cookies.get(deposits_discord.STATE_COOKIE) or '')
     if error:
         return admin._back('/login?error=' + urllib.parse.quote(
             f'Discord said no: {error_description or error}'))
@@ -864,6 +869,8 @@ def discord_callback(request: fastapi.Request, code: str = '', state: str = '',
         account.last_login = admin._now()
         session.commit()
         account_id = account.id
+        # The main name is the session's commander (deposits_auth.login reads it): it has to be
+        # approved and live, or the guard drops the session on the very next request.
 
     # The page after the login offers the link to an account the member already had; asking here
     # (once) beats a wrong second account that an admin has to clean up. It was skipped for an
@@ -873,6 +880,13 @@ def discord_callback(request: fastapi.Request, code: str = '', state: str = '',
     # its account: it goes on to /me/discord/done instead.
     if not next.startswith('/me/discord/done') and account_id != deposits_orm.ACCOUNT_SYSTEM[0]:
         next = '/discord/start'
+
+    # The side bar of the pages this module renders reads the login from `_admin`, and this view
+    # is one of the open paths (a visitor without a session starts the login here): put the
+    # session's name there, or /discord/start would see nobody and send the browser to /login.
+    admin._admin.set(account.name)
+    admin.logger.info(f'discord: back to {next!r} as {account.name!r} '
+                      f'cookie={token_value[:8]} user={user_id}')
 
     response = admin._back(next)
     deposits_auth.set_cookie(response, token_value)
@@ -1061,7 +1075,8 @@ def me_discord_done(request: fastapi.Request, code: str = '', state: str = '',
         return admin._back('/me/discord?error=' + urllib.parse.quote(
             f'Discord said no: {error_description or error}'))
     if not code or not deposits_discord.state_ok(
-            request.cookies.get(deposits_discord.STATE_COOKIE), state):
+            urllib.parse.unquote(request.cookies.get(deposits_discord.STATE_COOKIE) or ''),
+            state):
         return admin._back('/me/discord?error=' + urllib.parse.quote(
             'That Discord login did not come back from this browser: start it again.'))
 
@@ -1148,6 +1163,7 @@ def discord_start(request: fastapi.Request, error: str = ''):
     may have one here already (with its deposits and its password). One field asks for that name;
     "skip" goes on to the server."""
     discord_id, roles = deposits_discord.pending(request)
+    admin.logger.info(f'discord: start pending={discord_id} who={admin._admin.get(None)!r}')
     if discord_id is None:
         return admin._back('/')
 
