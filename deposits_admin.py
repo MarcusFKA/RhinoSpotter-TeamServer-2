@@ -404,7 +404,9 @@ async def guard(request, call_next):
     path = request.scope['path']
     links = ('/key/', '/migrate/')
     # /join: registration without a session (it makes an account that waits for approval).
-    is_open = (path in ('/login', '/login/code', '/join', '/favicon.svg', '/favicon.ico')
+    # /discord/login and its callback: a visitor without a session comes in that way.
+    is_open = (path in ('/login', '/login/code', '/join', '/favicon.svg', '/favicon.ico',
+                        '/discord/login', '/discord/callback')
                or path.startswith(links))
     who = None
 
@@ -738,6 +740,15 @@ def _crew(session):
     return commanders, gone, spotted
 
 
+def deposits_discord_login_on():
+    """Whether the Discord login can be offered: the switch is on and the settings are complete
+    (deposits_discord.enabled; a half-filled configuration keeps it off)."""
+    import deposits_discord
+
+    with deposits_orm.SessionFactory() as session:
+        return deposits_discord.enabled(session)
+
+
 def _login_page(message='', status=200):
     named = deposits_login.has_named()
     name = ''
@@ -747,6 +758,12 @@ def _login_page(message='', status=200):
                 '<p class="dim">Main admin: leave this empty.</p>')
     whose = '' if named else '<p class="dim">ADMIN_PASSWORD in .env on the server.</p>'
     # While the team takes registrations, the way in for a new commander is on the page.
+    # Once the Discord login is on (settings page), a member may come in with Discord: the
+    # switch is read here, so the page tells the truth about what works.
+    discord = ''
+    if deposits_discord_login_on():
+        discord = ('<p class="dim"><a class="button" href="/discord/login">Log in with '
+                   'Discord</a></p>')
     join = ''
     if deposits_auth.registration_mode() in ('invite', 'open'):
         join = ('<p class="dim">No login yet? <a href="/join">Join the team</a> - a code from '
@@ -761,7 +778,8 @@ def _login_page(message='', status=200):
         f'autocomplete="current-password" required{"" if named else " autofocus"}>{whose}'
         f'<button class="primary">Log in</button></form>'
         f'<p class="dim">You stay logged in for {deposits_login.SESSION_S // 3600} hours on this '
-        f'device. New admin: ask the main admin for a login link.</p>{join}</main>'), status)
+        f'device. New admin: ask the main admin for a login link.</p>{discord}{join}</main>'),
+        status)
 
 
 def _code_page(message='', status=200):
@@ -1400,12 +1418,30 @@ def accounts_page(done: str = '', error: str = ''):
 
     with deposits_orm.SessionFactory() as session:
         rows = _account_rows(session)
+        loose = session.scalars(sa.select(deposits_orm.Commander)
+                                .where(deposits_orm.Commander.deleted_time.is_(None),
+                                       sa.or_(deposits_orm.Commander.account_id.is_(None),
+                                              deposits_orm.Commander.account_id
+                                              == deposits_orm.ACCOUNT_SYSTEM[0]))
+                                .order_by(deposits_orm.Commander.name)).all()
 
     cards = []
     for account, names, spotted in rows:
         main = account.id == deposits_orm.ACCOUNT_SYSTEM[0]
         who = ', '.join(f'{_e(c.name)} <span class="dim">({_plural(spotted.get(c.id, 0), "spot")})'
                         f'</span>' for c in names) or '<span class="dim">no name</span>'
+        # A name without an account of its own can be given to this one (an alt of the player),
+        # and a name that is in this account can be given back its own.
+        move = ''.join(
+            f'<form method="post" action="/accounts/{account.id}/link" class="inline">'
+            f'<input type="hidden" name="commander" value="{_e(c.name)}">'
+            f'<button>Take in {_e(c.name)}</button></form>'
+            for c in loose) + ''.join(
+            f'<form method="post" action="/accounts/{account.id}/unlink" class="inline">'
+            f'<input type="hidden" name="commander" value="{_e(c.name)}">'
+            f'<button>Give {_e(c.name)} its own login</button></form>'
+            for c in names if not main and not c.is_main)
+
         delete = ''
         if not main:
             delete = (
@@ -1426,11 +1462,15 @@ def accounts_page(done: str = '', error: str = ''):
             f'<p class="dim">{"Admin login: ADMIN_PASSWORD in .env on the server." if main else ""}'
             f'{"Discord: linked" if account.discord_id else ""}'
             f'{" · two-step: on" if account.totp_secret else ""}</p>'
-            f'{delete}</div>')
+            f'{move}{delete}</div>')
 
     message = ''
     if done == 'delete':
         message = 'The account is deleted.'
+    elif done == 'link':
+        message = 'The name is in this login now.'
+    elif done == 'unlink':
+        message = 'The name has its own login now: it sets a password on its next login.'
 
     return _page('Accounts', (
         f'<p class="dim">One login per player, with one or more commander names. '
@@ -1473,6 +1513,78 @@ async def delete_account(request: fastapi.Request, account_id: int):
     _log(f'account {name!r} deleted')
 
     return _back('/accounts?done=delete')
+
+
+@app.post('/accounts/{account_id}/link')
+async def link_name(request: fastapi.Request, account_id: int):
+    """Give a commander name to this login (an alt of the player): its spots come along."""
+    if not _is_main():
+        return _not_allowed(_admin.get(None))
+
+    name = request.state.form.get('commander', '').strip()
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        account = session.get(deposits_orm.Account, account_id)
+        commander = session.scalar(sa.select(deposits_orm.Commander)
+                                   .where(deposits_orm.Commander.name == name,
+                                          deposits_orm.Commander.deleted_time.is_(None)))
+        if account is None or commander is None:
+            return _back('/accounts?error=' + urllib.parse.quote('No commander of that name.'))
+
+        if account.id == deposits_orm.ACCOUNT_SYSTEM[0]:
+            return _back('/accounts?error=' + urllib.parse.quote(
+                'The admin login takes no commander name.'))
+
+        commander.account_id, commander.is_main = account.id, False
+        deposits_util.audit(session, 'account.link', actor=_admin.get(None) or 'main',
+                            subject=commander.name, account_id=account.id,
+                            detail={'name': commander.name})
+        session.commit()
+
+    _log(f'commander {name!r} given to account {account_id}')
+
+    return _back('/accounts?done=link')
+
+
+@app.post('/accounts/{account_id}/unlink')
+async def unlink_name(request: fastapi.Request, account_id: int):
+    """Give one of the login's names its own login again: the spots stay with the name."""
+    if not _is_main():
+        return _not_allowed(_admin.get(None))
+
+    if account_id == deposits_orm.ACCOUNT_SYSTEM[0]:
+        return _not_allowed(_admin.get(None))
+
+    name = request.state.form.get('commander', '').strip()
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        commander = session.scalar(sa.select(deposits_orm.Commander)
+                                   .where(deposits_orm.Commander.name == name,
+                                          deposits_orm.Commander.account_id == account_id))
+        if commander is None:
+            return _back('/accounts?error=' + urllib.parse.quote('That name is not in this '
+                                                                'login.'))
+
+        # The login gets the name the commander has (its commander name is one of the login's
+        # names, as the login of a new name is called after it). The commander name itself is the
+        # player's and stays: a taken login name gets a number.
+        login_name, number = commander.name, 2
+        while session.scalar(sa.select(deposits_orm.Account)
+                             .where(deposits_orm.Account.name == login_name)) is not None:
+            login_name = f'{commander.name} {number}'
+            number += 1
+
+        own = deposits_orm.Account(name=login_name, created_time=_now(),
+                                   approved_time=_now(), must_change_pw=True)
+        session.add(own)
+        session.flush()
+        commander.account_id, commander.is_main = own.id, True
+        deposits_util.audit(session, 'account.unlink', actor=_admin.get(None) or 'main',
+                            subject=commander.name, account_id=own.id,
+                            detail={'name': commander.name})
+        session.commit()
+
+    _log(f'commander {name!r} got its own login (account {own.id})')
+
+    return _back('/accounts?done=unlink')
 
 
 # --- Groups ------------------------------------------------------------------------------
@@ -2541,20 +2653,23 @@ def _deposit_row(d, back, place):
     if d.latitude is not None and d.longitude is not None:
         where = f'{d.latitude:.4f}, {d.longitude:.4f}'
 
+    # Who may see it: the team, a few, or nobody but its spotter (a new find starts private).
+    sharing = 'private' if (d.sharing or '') != 'shared' else 'shared'
+
     return (f'<tr{" class=dim" if d.deleted_time else ""}>'
             f'<td>{_e(d.body.name)}</td><td>{_e(d.material.name)}</td>'
             f'<td class="mono"><b class="{_medal(place)}">{_e(d.location)}</b></td>'
             f'<td class="mono">{_e(d.rigs) if d.depleted or d.deleted_time else _rigs(d.rigs)}</td>'
             f'<td class="mono">{where}</td><td>{_e(spotter)}</td>'
             f'<td class="mono">{_e(_when(d.uploaded_time))}</td><td>{depleted}</td>'
-            f'<td>{action}</td></tr>')
+            f'<td class="dim">{sharing}</td><td>{action}</td></tr>')
 
 
 # Widths in px, the same in every system's table: body (34 characters), material, location, rigs,
 # lat/lon, spotter (20 characters), uploaded, depleted; the last column takes the rest. Longer
 # names wrap.
 SPOT_COLUMNS = '<colgroup>' + ''.join(
-    f'<col style="width:{width}px">' for width in (228, 140, 38, 42, 158, 170, 165, 82)
+    f'<col style="width:{width}px">' for width in (228, 140, 38, 42, 158, 170, 165, 82, 78)
 ) + '<col></colgroup>'
 
 
@@ -2576,7 +2691,7 @@ def _system_block(name, deposits, back, open_all, best, hidden):
     header = (SPOT_COLUMNS +
               '<tr><th>Body</th><th>Material</th><th>Loc</th><th>Rigs</th><th>Lat, Lon</th>'
               '<th>Spotted by</th>'
-              '<th>Uploaded</th><th>Depleted</th><th></th></tr>')
+              '<th>Uploaded</th><th>Depleted</th><th>Sharing</th><th></th></tr>')
     rows = ''.join(_deposit_row(d, back, best.get((d.system_id, d.body_id, d.location), 0))
                    for d in deposits)
 

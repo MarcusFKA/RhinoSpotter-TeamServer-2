@@ -397,7 +397,7 @@ _conn.execute("update group_webhook set on_digest = 1")
 # `until` is 17:05 UTC (18:05 Berlin), so the finds must be stamped before that, not with "now".
 _conn.execute("update deposit set sharing = 'shared', uploaded_time = ?",
               (_dt.datetime.now(_dt.timezone.utc).date().isoformat() + ' 12:00:00',))
-_conn.execute("insert into deposit_share (deposit_id, scope, created_time) "
+_conn.execute("insert into deposit_share (deposit_id, scope, added_time) "
               "select id, 'team', ? from deposit", (_dt.datetime.now(_dt.timezone.utc).date().isoformat() + ' 12:00:00',))
 _conn.commit()
 _conn.close()
@@ -495,7 +495,7 @@ _conn = _sqlite3b.connect(_os2.environ['DEPOSITS_DB'])
 # 12:00 UTC: inside today, and before the 17:05 UTC the digest is sent at
 _now_local = _dt2.datetime.now(_dt2.timezone.utc).date().isoformat() + ' 12:00:00'
 _conn.execute("update deposit set sharing = 'shared', uploaded_time = ?", (_now_local,))
-_conn.execute("insert into deposit_share (deposit_id, scope, created_time) "
+_conn.execute("insert into deposit_share (deposit_id, scope, added_time) "
               "select id, 'team', ? from deposit", (_now_local,))
 _conn.execute('delete from setting where name = ?', (_discord.DIGEST_STATE,))
 _conn.commit()

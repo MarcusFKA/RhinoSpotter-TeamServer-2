@@ -84,18 +84,20 @@ def visible_condition(commander_id):
                  .exists())
 
     # A name's own deposits: every name of its account (a player sees their alts' bookmarks).
-    # A name without an account (account_id NULL, as `deposits_cli.py add` makes them) belongs to
-    # the system account 0 - account_of()'s reading; SQL "= NULL" would match no row at all and
-    # hide the name's own deposits from it.
-    account = sqlalchemy.func.coalesce(
-        sqlalchemy.select(deposits_orm.Commander.account_id)
-        .where(deposits_orm.Commander.id == commander_id)
-        .scalar_subquery(),
-        deposits_orm.ACCOUNT_SYSTEM[0])
-    mine = Deposit.commander_id.in_(
-        sqlalchemy.select(deposits_orm.Commander.id)
-        .where(sqlalchemy.func.coalesce(deposits_orm.Commander.account_id,
-                                        deposits_orm.ACCOUNT_SYSTEM[0]) == account))
+    # A name without an account of its own (account_id NULL, as `deposits_cli.py add` makes them)
+    # belongs to no other name: the system account is where such names are counted together in
+    # other places, but it holds the admin's names too, and a bookmark of one commander is not
+    # the admin's. So that name is alone here.
+    account = (sqlalchemy.select(deposits_orm.Commander.account_id)
+               .where(deposits_orm.Commander.id == commander_id)
+               .scalar_subquery())
+    same_account = sqlalchemy.and_(
+        account.is_not(None),
+        deposits_orm.Commander.account_id == account)
+    mine = sqlalchemy.or_(
+        Deposit.commander_id == commander_id,
+        Deposit.commander_id.in_(
+            sqlalchemy.select(deposits_orm.Commander.id).where(same_account)))
 
     # The blacklist applies to every way in, the spotter's own deposits included (2.0.21): the
     # server keeps them, only an admin sees them (the deposits page, not the download).
@@ -239,8 +241,15 @@ def owns(commander_id, deposit):
     if deposit.account_id is None:
         return False
 
-    # The deposit carries its account; the commander's comes from the row, not the session.
-    return deposit.account_id == _account_id_of(commander_id)
+    # The deposit carries its account; the commander's is read fresh from the row (a link or an
+    # unlink in the admin UI must count at once, so no cache here).
+    Commander = deposits_orm.Commander
+    with _session() as session:
+        account_id = session.scalar(sqlalchemy.select(Commander.account_id)
+                                    .where(Commander.id == commander_id))
+
+    return deposit.account_id == (account_id if account_id is not None
+                                  else deposits_orm.ACCOUNT_SYSTEM[0])
 
 
 _account_cache = {}
@@ -331,7 +340,7 @@ def set_shares(session, deposit, shares, now=None):
 
     for scope, scope_id in added:
         session.add(Share(deposit_id=deposit.id, scope=scope, scope_id=scope_id,
-                          created_time=now))
+                          added_time=now))
 
     for share in session.scalars(sqlalchemy.select(Share)
                                  .where(Share.deposit_id == deposit.id)).all():
@@ -343,9 +352,9 @@ def set_shares(session, deposit, shares, now=None):
     for scope, scope_id in added:
         for commander_id in _audience(session, deposit, scope, scope_id):
             session.add(deposits_orm.ShareEvent(commander_id=commander_id,
-                                                deposit_id=deposit.id, revoked=False,
+                                                deposit_id=deposit.id, action='share',
                                                 rev=_event_rev(session, commander_id),
-                                                created_time=now))
+                                                time=now))
 
     for scope, scope_id in removed:
         # Still visible through another share? Then nothing changes for that commander.
@@ -355,9 +364,9 @@ def set_shares(session, deposit, shares, now=None):
             if sees(session, commander_id, deposit):
                 continue
             session.add(deposits_orm.ShareEvent(commander_id=commander_id,
-                                                deposit_id=deposit.id, revoked=True,
+                                                deposit_id=deposit.id, action='revoke',
                                                 rev=_event_rev(session, commander_id),
-                                                created_time=now))
+                                                time=now))
 
     deposit.sharing = 'shared' if wanted else 'private'
     session.flush()
@@ -439,6 +448,25 @@ def share_event_top(session, commander_id):
     return session.scalar(statement) or 0
 
 
+def share_news(session, commander_id, after):
+    """(taken away, given) deposit ids of that commander's share events after `after`: the
+    download sends the first as "deleted", the second listed again. Only the newest event of a
+    deposit counts."""
+    Event = deposits_orm.ShareEvent
+    statement = (sqlalchemy.select(Event.deposit_id, Event.action)
+                 .where(Event.commander_id == commander_id, Event.rev > after)
+                 .order_by(Event.rev))
+
+    newest = {}
+    for deposit_id, action in session.execute(statement).all():
+        newest[deposit_id] = action
+
+    gone = {deposit_id for deposit_id, action in newest.items() if action == 'revoke'}
+    given = {deposit_id for deposit_id, action in newest.items() if action != 'revoke'}
+
+    return gone, given
+
+
 def share_changes(session, commander_id, after, limit):
     """Share events of that commander with rev > after, oldest first, at most `limit`
     -> (rev to ask from next, [deposit ids revoked], [deposit ids granted])."""
@@ -451,6 +479,6 @@ def share_changes(session, commander_id, after, limit):
 
     granted, revoked = [], []
     for event in rows:
-        (revoked if event.revoked else granted).append(event.deposit_id)
+        (revoked if event.action == 'revoke' else granted).append(event.deposit_id)
 
     return (rows[-1].rev if rows else after), revoked, granted

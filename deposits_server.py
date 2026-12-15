@@ -22,6 +22,7 @@ import deposits_admin
 import deposits_config
 import deposits_log
 import deposits_orm
+import deposits_sharing
 import deposits_update
 import deposits_util
 
@@ -400,6 +401,8 @@ _full = {}
 def changes(session, commander_id, after, deleted=False):
     """Deposits with rev > `after`, oldest change first, at most PAGE
     -> (rev to ask from next, list, more).
+    Only deposits the commander may see come out (deposits_sharing.visible_condition): a new
+    find is private to its spotter until somebody shares it.
     `after` above the highest rev (db replaced): from 0. Deleted rows count for the page and rev;
     listed with "deleted": true only when `deleted` (the request's "features" has "deleted"),
     else left out; a full download leaves them out, too (_full). Those in a blacklisted system
@@ -408,6 +411,9 @@ def changes(session, commander_id, after, deleted=False):
     """
     top = deposits_util.top_rev(session)
     next_page, full_to = _full.get(commander_id, (None, 0))
+    # What the caller asked from: the share events are read against that, before a full download
+    # turns `after` into 0 (which would carry every old grant as news).
+    asked = after
     if after == 0 or after > top:
         after, full_to = 0, top
     elif after != next_page:
@@ -418,22 +424,60 @@ def changes(session, commander_id, after, deleted=False):
                  Deposit.amount, Deposit.commander, Deposit.depleted_by, Deposit.terrain)
     load = [sqlalchemy.orm.selectinload(relation) for relation in relations]
 
+    # Only what this commander may see: its own spots (and its account's), the shares for it, its
+    # groups and the team, minus blacklisted systems (deposits_sharing.visible_condition).
     statement = (sqlalchemy.select(Deposit)
-                 .where(Deposit.rev > after)
+                 .where(Deposit.rev > after, deposits_sharing.visible_condition(commander_id))
                  .options(*load)
                  .order_by(Deposit.rev)
                  .limit(PAGE))
     rows = session.scalars(statement).all()
     hidden = deposits_util.blacklisted_systems(session)
 
+    # A share carries the news even when the deposit's own rev is old: taken away, it is "deleted"
+    # for the commander who had it (the deposit itself is not deleted); given, it is listed again.
+    # Only the share events after `after` say so - an old grant is not news.
+    gone, given = set(), set()
+    if asked:
+        gone, given = deposits_sharing.share_news(session, commander_id, asked)
+        # the share that made a deposit visible again is the older one of the two events
+        # (revoke, then share): only that order counts as news
+        gone = {deposit_id for deposit_id in gone if deposit_id not in given}
+
     out = [_download_entry(d) for d in rows
            if d.system_id not in hidden
            and (d.deleted_time is None or (deleted and d.rev > full_to))]
+    listed = {entry['id'] for entry in out}
+    if deleted:
+        out += [{'id': deposit_id, 'deleted': True}
+                for deposit_id in sorted(gone - listed) if deposit_id is not None]
+    if given - listed:
+        again = session.scalars(sqlalchemy.select(Deposit)
+                                .where(Deposit.id.in_(given - listed),
+                                       deposits_sharing.visible_condition(commander_id))
+                                .options(*load)).all()
+        out += [_download_entry(d) for d in again
+                if d.system_id not in hidden and d.deleted_time is None]
     last = rows[-1].rev if rows else after
     if full_to:
         _full[commander_id] = (last, full_to)
 
-    return last, out, last < top
+    # The rev to ask from next: the newest thing the answer carries (rows and share events),
+    # so the same page is not sent twice.
+    news = [deposit_id for deposit_id in list(gone) + list(given) if deposit_id is not None]
+    newest = max([last] + [_share_rev(session, commander_id, deposit_id) for deposit_id in news]
+                 or [last])
+
+    return max(newest, last), out, last < top
+
+
+def _share_rev(session, commander_id, deposit_id):
+    """Highest share_event rev of that commander for one deposit (0 when none)."""
+    Event = deposits_orm.ShareEvent
+
+    return session.scalar(sqlalchemy.select(sqlalchemy.func.max(Event.rev))
+                          .where(Event.commander_id == commander_id,
+                                 Event.deposit_id == deposit_id)) or 0
 
 
 def store(session, commander, fields, now):
@@ -471,6 +515,9 @@ def store(session, commander, fields, now):
     if created:
         deposit = deposits_orm.Deposit(system=system, body=body, material=material,
                                        commander=commander, uploaded_time=now)
+        # The spotter's account at upload time: the sharing rules go by it, and an alt of the
+        # same player owns the find as the main name does.
+        deposit.account_id = deposits_sharing.account_of(session, commander.id)
         session.add(deposit)
 
     before = None if created else _state(deposit)
@@ -515,7 +562,10 @@ def store(session, commander, fields, now):
     amount = deposits_util.lookup(session, deposits_orm.Amount, fields['amount'])
     deposit.amount = amount or deposit.amount
 
-    _apply_depleted(deposit, commander, fields, now, created)
+    # Only a commander who may see the find marks it depleted: an upload that names a stranger's
+    # private bookmark is not a field report, it is a blind guess.
+    if created or deposits_sharing.sees(session, commander.id, deposit):
+        _apply_depleted(deposit, commander, fields, now, created)
     session.flush()
 
     if not created and _state(deposit) == before:
@@ -524,6 +574,12 @@ def store(session, commander, fields, now):
     deposit.rev = deposits_util.next_rev(session)
     deposit.import_state = deposits_util.lookup(session, deposits_orm.ImportState, 'pending')
     session.flush()
+
+    if created:
+        # A new find starts private (DB 2.0.7: every find is a private bookmark first). An admin
+        # may put an account on 'team': then its new finds go to the whole team at once.
+        deposits_sharing.apply_default(session, commander, deposit, now)
+        session.flush()
 
     return 'new' if created else 'changed'
 

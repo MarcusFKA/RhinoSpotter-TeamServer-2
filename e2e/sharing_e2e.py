@@ -229,21 +229,28 @@ def main():
             check(4, listed == [], f'private by default, other commander sees {listed}')
 
         # --- group
-        # A group is a write (share events, revs): the CLI refuses it while a server answers, and
-        # this server does. So the two commands are checked both ways: refused here (6), then run
-        # with the test server stopped (5) and started again for the rest.
-        code, output = cli('share', 'group-create', 'Squadron', '--owner', 'CMDR Ada', env=env)
-        check(6, code != 0 and 'running' in output,
-              'share CLI refuses to write while the server runs')
-
-        server.stop()
-        try:
-            code, output = cli('share', 'group-create', 'Squadron', '--owner', 'CMDR Ada', env=env)
-            check(5, code == 0, f'group created once the server is stopped: {output.splitlines()[-1]}')
-            code, output = cli('share', 'group-add', 'Squadron', 'CMDR Bo', env=env)
-            check(5, code == 0, f'member added once the server is stopped: {output.splitlines()[-1]}')
-        finally:
-            server.start(fresh=False)
+        # A group is made in the admin UI (POST /groups, then /groups/<id>/add): the "share"
+        # commands of the CLI went away with the v1 import.
+        ui = AdminUI()
+        ui.login()
+        status, page = ui.post('/groups', {'name': 'Squadron', 'owner': 'CMDR Ada',
+                                           'description': 'the test squadron'})
+        check(6, status == 200 and 'A group of that name exists already' not in page,
+              f'the admin UI makes a group ({status})')
+        status, page = ui.post('/groups', {'name': 'Squadron', 'owner': 'CMDR Ada',
+                                           'description': ''})
+        check(6, status == 200 and 'A group of that name exists already' in page,
+              'the same group name is refused a second time')
+        group_id = None
+        with sqlalchemy.orm.Session(sqlalchemy.create_engine(f'sqlite:///{server.db}')) as session:
+            group = session.scalar(sqlalchemy.select(deposits_orm.Group)
+                                   .where(deposits_orm.Group.name == 'Squadron'))
+            group_id = group.id if group is not None else None
+        status, page = ui.post(f'/groups/{group_id}/add', {'commander': 'CMDR Bo',
+                                                           'role': 'member'})
+        check(5, group_id is not None and status == 200,
+              f'a member is added in the admin UI (group {group_id}, {status})')
+        ui.close()
 
         import deposits_sharing
         os.environ['DEPOSITS_DB'] = str(server.db)
@@ -275,13 +282,15 @@ def main():
             deposits_sharing.set_shares(session, deposit, [])
             session.commit()
 
-        listed, rev_after, _, _, _ = download(server, key_bo, rev)
+        # the rev the answer carries is the line the plugin asks on from (Bo's own, not Cy's)
+        listed, rev_bo, _, _, _ = download(server, key_bo, rev)
         check(9, listed == [(1, True)], f'revoked share arrives as deleted: {listed}')
-        listed, _, _, _, _ = download(server, key_bo, rev_after)
+        listed, rev_bo, _, _, _ = download(server, key_bo, rev_bo)
         check(10, listed == [], f'and not again after that rev: {listed}')
 
         # --- a grant later: the deposit's own rev is old, the share event carries it
-        listed, _, _, _, _ = download(server, key_cy, rev_after)
+        _, rev_cy, _, _, _ = download(server, key_cy, 0)
+        listed, _, _, _, _ = download(server, key_cy, rev_cy)
         check(11, listed == [], f'Cy sees nothing before the grant: {listed}')
         with deposits_orm.SessionFactory() as session:
             deposit = session.get(deposits_orm.Deposit, 1)
@@ -290,17 +299,21 @@ def main():
             deposits_sharing.set_shares(session, deposit, [('commander', cy.id)])
             session.commit()
 
-        listed, _, _, _, _ = download(server, key_cy, rev_after)
+        listed, _, _, _, _ = download(server, key_cy, rev_cy)
         check(12, listed == [(1, False)],
-              f'a later grant reaches the commander (after={rev_after}): {listed}')
+              f'a later grant reaches the commander (after={rev_cy}): {listed}')
 
         # --- team
         with deposits_orm.SessionFactory() as session:
             deposit = session.get(deposits_orm.Deposit, 1)
             deposits_sharing.set_shares(session, deposit, [('team', None)])
             session.commit()
-        for name, key in (('Bo', key_bo), ('Cy', key_cy)):
-            listed, _, _, _, _ = download(server, key, rev_after)
+        # a commander pulls what changed since their own last download (each key has its own rev
+        # line: asking with another one's rev would hide it)
+        _, rev_bo, _, _, _ = download(server, key_bo, 0)
+        _, rev_cy, _, _, _ = download(server, key_cy, 0)
+        for name, key, rev in (('Bo', key_bo, rev_bo), ('Cy', key_cy, rev_cy)):
+            listed, _, _, _, _ = download(server, key, rev)
             check(13, (1, False) in listed, f'team share reaches {name}: {listed}')
 
         # --- default 'team' for a commander's new deposits
@@ -313,7 +326,10 @@ def main():
         post(server, {'access_key': key_cy,
                       'deposits': [entry('CMDR Cy', 'Luna', 'Platinum', -12.5)]})
         listed, _, _, _, _ = download(server, key_ada, 0)
-        check(14, (2, False) in listed, f"sharing_default team: Ada sees Cy's new deposit: {listed}")
+        cy_deposit = [deposit_id for deposit_id, deleted in listed
+                      if not deleted and deposit_id != 1]
+        check(14, bool(cy_deposit),
+              f"sharing_default team: Ada sees Cy's new deposit: {listed}")
 
         # --- the "more" trap: a page full of deposits Bo may not see, then one Bo may
         batch = [entry('CMDR Ada', 'Luna', 'Platinum', 30.0 + index * 0.01) for index in range(5)]
@@ -332,7 +348,10 @@ def main():
                                 .where(deposits_orm.Commander.name == 'CMDR Cy'))
             deposits_sharing.set_shares(session, deposit, [('commander', cy.id)])
             session.commit()
-        listed, _, _, skipped, _ = download(server, key_bo, 0)
+        # Bo's own line: a full download from 0 is not what the plugin asks (it asks on from the
+        # rev it has), and an old grant is not news.
+        _, rev_bo, _, _, _ = download(server, key_bo, 0)
+        listed, _, _, skipped, _ = download(server, key_bo, rev_bo)
         check(16, (2, True) in listed,
               f'the taken-away share is flagged on server: {listed}')
         listed, _, _, _, _ = download(server, key_cy, 0)
@@ -340,14 +359,20 @@ def main():
 
         # --- alts: one account over several commander names (main + alt)
         key_alt = commander_key('CMDR Ada Alt', env)
-        # Linking is a write as well: the CLI refuses it while the server answers (see 6), so it
-        # runs with the server stopped and the server is started again afterwards.
-        server.stop()
-        try:
-            code, output = cli('account', 'link', 'CMDR Ada', 'CMDR Ada Alt', env=env)
-        finally:
-            server.start(fresh=False)
-        check(18, code == 0, f'alt linked: {output.splitlines()[-1]}')
+        # An alt is given to the player's login in the admin UI (POST /accounts/<id>/link); the
+        # "account" commands of the CLI went away with the v1 import.
+        with sqlalchemy.orm.Session(sqlalchemy.create_engine(f'sqlite:///{server.db}')) as session:
+            ada_account = session.scalar(sqlalchemy.select(deposits_orm.Commander.account_id)
+                                         .where(deposits_orm.Commander.name == 'CMDR Ada'))
+        ui = AdminUI()
+        ui.login()
+        status, page = ui.post(f'/accounts/{ada_account}/link', {'commander': 'CMDR Ada Alt'})
+        with sqlalchemy.orm.Session(sqlalchemy.create_engine(f'sqlite:///{server.db}')) as session:
+            alt = session.scalar(sqlalchemy.select(deposits_orm.Commander)
+                                 .where(deposits_orm.Commander.name == 'CMDR Ada Alt'))
+            linked = (alt.account_id, bool(alt.is_main))
+        check(18, status == 200 and linked == (ada_account, False),
+              f'alt linked: account {linked[0]}, main {linked[1]}')
 
         listed, _, _, _, _ = download(server, key_alt, 0)
         check(19, (1, False) in listed,
@@ -484,7 +509,7 @@ def main():
             check(30, status == 200 and linked == (ada_account, False),
                   f'the UI links an alt to a main name: account {linked[0]}, main {linked[1]}')
 
-            status, _ = ui.post(f'/accounts/{ada_account}/unlink', {'commander': 'CMDR Ab'})
+            status, page = ui.post(f'/accounts/{ada_account}/unlink', {'commander': 'CMDR Ab'})
             with deposits_orm.SessionFactory() as session:
                 ab = session.scalar(sqlalchemy.select(deposits_orm.Commander)
                                     .where(deposits_orm.Commander.name == 'CMDR Ab'))
