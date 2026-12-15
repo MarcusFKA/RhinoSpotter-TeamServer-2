@@ -284,6 +284,10 @@ class DiscordRoleMap(Declarative_Base):
     group_id:       Mapped[int | None] = _restrict("commander_group.id", index=False)
     group_role:     Mapped[str | None] = mapped_column(String(10), nullable=True)
 
+    # The Discord role's own name, as Discord shows it (2.0.9).
+    server_role:    Mapped[str | None] = mapped_column(String(100), nullable=True)
+    created_time:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+
 
 class Audit(Declarative_Base):
     """The admin log, append-only (a trigger refuses changes; docs/code.md)."""

@@ -29,6 +29,7 @@ import uvicorn
 
 import deposits_config
 import deposits_auth
+import deposits_discord
 import deposits_login
 import deposits_migration
 import deposits_orm
@@ -67,6 +68,9 @@ app = fastapi.FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 # Who sends the request, set by guard: '' main login, else the commander's name.
 _admin = contextvars.ContextVar('admin')
+
+# The CSRF token of the request's session, for the views that print it into a form (read-only).
+_CSRF = contextvars.ContextVar('csrf', default='')
 
 # One database upload at a time: each may take MAX_FILE in /tmp (memory on some systems) and on disk.
 _upload_slot = asyncio.Lock()
@@ -272,6 +276,12 @@ def _local(host):
     return not address.is_unspecified and (address.is_loopback or address.is_private)
 
 
+def include_discord():
+    """Register the Discord pages (/discord, /me/discord, /groups/webhooks, ...) on this app.
+    Imported here, at the end: deposits_discord_ui takes its helpers from this module."""
+    import deposits_discord_ui       # noqa: F401  (registers its routes on `app`)
+
+
 def start():
     """Admin UI in a daemon thread. Off, with an ERROR line, on a setting deposits_login
     refuses, when ADMIN_HOST is not a loopback/LAN address, or ADMIN_PORT is taken;
@@ -397,6 +407,17 @@ async def guard(request, call_next):
     if not refused and not is_open:
         who = deposits_login.logged_in(request)
         _admin.set(who)
+
+        # What the Discord pages read: the account behind this login, and whether it is an
+        # admin one. Read once per request, in request.state (never a ContextVar for this).
+        account = deposits_login.account_of(request) if who else None
+        request.state.account_id = (account.id if account is not None
+                                    else deposits_orm.ACCOUNT_SYSTEM[0])
+        request.state.admin = who == ''
+        _CSRF.set(deposits_login.csrf_of(request))
+    else:
+        request.state.account_id = deposits_orm.ACCOUNT_SYSTEM[0]
+        request.state.admin = False
 
     if refused:
         response = _text(*refused)
@@ -985,8 +1006,10 @@ def _trial_until(trial):
 
 
 @app.post('/commanders')
-def add_commander(request: fastapi.Request, name: str = fastapi.Form(''),
-                  trial: str = fastapi.Form(''), rights: str = fastapi.Form('')):
+async def add_commander(request: fastapi.Request):
+    name = request.state.form.get('name', '')
+    trial = request.state.form.get('trial', '')
+    rights = request.state.form.get('rights', '')
     here_only = _here_only(request)
     name = name.strip()
     if not _name_ok(name):
@@ -1040,7 +1063,8 @@ def _live_commander(session, commander_id):
 
 
 @app.post('/commanders/{commander_id}/active')
-def set_active(commander_id: int, active: int = fastapi.Form(...)):
+async def set_active(request: fastapi.Request, commander_id: int):
+    active = request.state.form.get('active', '')
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         commander = _live_commander(session, commander_id)
         _may_change(commander)
@@ -1101,7 +1125,8 @@ def new_link(request: fastapi.Request, commander_id: int):
 
 # `old`: start of the key to replace. A double click or a reload of the answer page changes nothing.
 @app.post('/commanders/{commander_id}/new-key')
-def new_key(request: fastapi.Request, commander_id: int, old: str = fastapi.Form(...)):
+async def new_key(request: fastapi.Request, commander_id: int):
+    old = request.state.form.get('old', '')
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         commander = _live_commander(session, commander_id)
         _may_change(commander)
@@ -1171,7 +1196,8 @@ Do not pass it on.</p>
 
 
 @app.post('/commanders/{commander_id}/delete')
-def delete_commander(commander_id: int, confirm: str = fastapi.Form('')):
+async def delete_commander(request: fastapi.Request, commander_id: int):
+    confirm = request.state.form.get('confirm', '')
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         commander = _live_commander(session, commander_id)
         _may_change(commander)
@@ -1201,7 +1227,8 @@ def end_trial(commander_id: int):
 
 
 @app.post('/commanders/{commander_id}/role', dependencies=[fastapi.Depends(_main_login)])
-def set_role(commander_id: int, role: str = fastapi.Form(...)):
+async def set_role(request: fastapi.Request, commander_id: int):
+    role = request.state.form.get('role', '')
     if role not in deposits_orm.ROLES:
         raise fastapi.HTTPException(400)
 
@@ -1327,8 +1354,9 @@ def accounts_page(done: str = '', error: str = ''):
 
 
 @app.post('/accounts/{account_id}/delete')
-def delete_account(account_id: int, confirm: str = fastapi.Form('')):
+async def delete_account(request: fastapi.Request, account_id: int):
     """Delete a login: its sessions end, the names stay (with their spots)."""
+    confirm = request.state.form.get('confirm', '')
     if not _is_main():
         return _not_allowed(_admin.get())
 
@@ -1360,6 +1388,279 @@ def delete_account(account_id: int, confirm: str = fastapi.Form('')):
 
     return _back('/accounts?done=delete')
 
+
+# --- Groups ------------------------------------------------------------------------------
+def _groups_of(session):
+    """[(group, [members])] for every group, by name; each member with its commander."""
+    members = session.scalars(sa.select(deposits_orm.GroupMember)).all()
+    by_group = {}
+    for member in members:
+        by_group.setdefault(member.group_id, []).append(member)
+
+    commanders = {c.id: c for c in session.scalars(
+        sa.select(deposits_orm.Commander).where(deposits_orm.Commander.deleted_time.is_(None)))}
+
+    groups = session.scalars(sa.select(deposits_orm.Group)
+                             .order_by(deposits_orm.Group.name)).all()
+
+    out = []
+    for group in groups:
+        rows = sorted((m for m in by_group.get(group.id, []) if m.commander_id in commanders),
+                      key=lambda m: (m.role != 'owner', m.role != 'admin',
+                                     commanders[m.commander_id].name))
+        out.append((group, rows, commanders))
+
+    return out
+
+
+def _group_card(group, rows, commanders, hooks):
+    """One group: its members with their role, the forms to change them, the webhooks."""
+    members = ''.join(
+        f'<tr><td class="mono">{_e(commanders[m.commander_id].name)}</td>'
+        f'<td class="dim">{_e(m.role)}</td><td><div class="acts">'
+        f'<form method="post" action="/groups/{group.id}/role">'
+        f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
+        f'<input type="hidden" name="commander" value="{_e(commanders[m.commander_id].name)}">'
+        f'<select name="role" aria-label="Role">'
+        + ''.join(f'<option{" selected" if m.role == r else ""}>{r}</option>'
+                  for r in deposits_discord.GROUP_ROLES)
+        + f'</select><button>Save the role</button></form>'
+        f'<form method="post" action="/groups/{group.id}/remove">'
+        f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
+        f'<input type="hidden" name="commander" value="{_e(commanders[m.commander_id].name)}">'
+        f'<button class="danger">Remove</button></form></div></td></tr>'
+        for m in rows)
+
+    hook_lines = ''.join(
+        f'<tr><td class="mono">{_e(h.where_text or h.label or "webhook")}</td>'
+        f'<td class="dim">{_e(_kinds_text(h))}</td>'
+        f'<td><form method="post" action="/discord/webhooks" class="inline">'
+        f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
+        f'<input type="hidden" name="hook_id" value="{h.id}">'
+        f'<input type="hidden" name="delete" value="1">'
+        f'<button class="danger">Remove</button></form></td></tr>'
+        for h in hooks)
+
+    webhooks = (f'<table><thead><tr><th>Server and channel</th><th>Send</th><th></th></tr>'
+                f'</thead><tbody>{hook_lines}</tbody></table>' if hooks else
+                '<p class="dim">No webhook yet: the group owner adds one under '
+                '<a href="/groups/webhooks">Group webhooks</a>.</p>')
+
+    return f"""
+<section class="box"><div class="head"><h2>{_e(group.name)}</h2>
+<span class="dim">{len(rows)} member{"s" if len(rows) != 1 else ""}</span></div>
+{f'<p class="dim">{_e(group.description)}</p>' if group.description else ''}
+<table><tbody>{members or '<tr><td class="dim">No member yet.</td></tr>'}</tbody></table>
+<form method="post" action="/groups/{group.id}/add" class="acts">
+<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">
+<label for="add-{group.id}" class="dim">Add a commander</label>
+<input id="add-{group.id}" name="commander" placeholder="CMDR name" required>
+<select name="role" aria-label="Role">
+{''.join(f'<option>{r}</option>' for r in deposits_discord.GROUP_ROLES)}
+</select><button>Add</button></form>
+<h2>Discord webhooks of this group</h2>{webhooks}
+<details class="del"><summary>Delete this group</summary>
+<form method="post" action="/groups/{group.id}/delete">
+<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">
+<p class="dim">The spots keep their sharing; only the group and its members go.</p>
+<input name="confirm" placeholder="type {_e(group.name)}" required>
+<button class="danger">Delete the group</button></form></details></section>"""
+
+
+def _kinds_text(hook):
+    """What a webhook sends, as one line."""
+    titles = dict(deposits_discord.WEBHOOK_KINDS)
+
+    return ', '.join(titles[kind] for kind, _ in deposits_discord.WEBHOOK_KINDS
+                     if getattr(hook, kind, False)) or 'nothing'
+
+
+@app.get('/groups')
+def groups_page(done: str = '', error: str = ''):
+    """Groups of commanders: who is in them, with which role, and their Discord webhooks."""
+    with deposits_orm.SessionFactory() as session:
+        groups = _groups_of(session)
+        hooks = {}
+        for hook in session.scalars(sa.select(deposits_orm.GroupWebhook)).all():
+            hooks.setdefault(hook.group_id, []).append(hook)
+
+        names = [c.name for c in session.scalars(
+            sa.select(deposits_orm.Commander)
+            .where(deposits_orm.Commander.deleted_time.is_(None))
+            .order_by(deposits_orm.Commander.name))]
+
+    owners = ''.join(f'<option>{_e(n)}</option>' for n in names)
+    cards = ''.join(_group_card(group, rows, commanders, hooks.get(group.id, []))
+                    for group, rows, commanders in groups)
+
+    message = {'new': 'The group is made.', 'delete': 'The group is deleted.',
+               'add': 'The commander is in the group.',
+               'role': 'The role is saved.'}.get(done, '') or error
+
+    return _page('Groups', (
+        f'<p class="dim">A group is an audience for spots: a spot shared with a group is seen by '
+        f'every member. A group owner adds Discord webhooks for it.</p>'
+        f'<form method="post" action="/groups" class="box"><h2>New group</h2>'
+        f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
+        f'<label><b>Name</b><input name="name" maxlength="100" required></label>'
+        f'<label><b>Owner</b><select name="owner" aria-label="Owner">{owners}</select></label>'
+        f'<label><b>Description</b><input name="description" maxlength="255"></label>'
+        f'<button class="primary">Make the group</button></form>'
+        f'{cards or "<p class=\'dim\'>No group yet.</p>"}'), '/groups', message=message)
+
+
+@app.post('/groups')
+async def add_group(request: fastapi.Request):
+    """A new group with its owner (role 'owner')."""
+    form = request.state.form
+    name = form.get('name', '').strip()
+    owner = form.get('owner', '')
+    description = form.get('description', '')
+    if not _name_ok(name):
+        return _page('Groups', '<p class="bad">That group name cannot be used.</p>', '/groups')
+
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        if session.scalar(sa.select(deposits_orm.Group)
+                          .where(deposits_orm.Group.name == name)) is not None:
+            return _page('Groups', '<p class="bad">A group of that name exists already.</p>',
+                         '/groups')
+
+        group = deposits_orm.Group(name=name, description=description.strip() or None,
+                                   created_time=_now())
+        session.add(group)
+        session.flush()
+
+        commander = session.scalar(sa.select(deposits_orm.Commander)
+                                   .where(deposits_orm.Commander.name == owner.strip(),
+                                          deposits_orm.Commander.deleted_time.is_(None)))
+        if commander is None:
+            session.rollback()
+            return _page('Groups', '<p class="bad">Pick a commander as the owner.</p>', '/groups')
+
+        group.owner_id = commander.id
+        session.add(deposits_orm.GroupMember(group_id=group.id, commander_id=commander.id,
+                                            role='owner', added_time=_now()))
+        deposits_util.audit(session, 'group.add', actor=_admin.get() or 'main', subject=name,
+                            detail={'owner': commander.name})
+        session.commit()
+
+    _log(f'group {name!r} made, owner {owner!r}')
+
+    return _back('/groups?done=new')
+
+
+@app.post('/groups/{group_id}/add')
+async def add_member(request: fastapi.Request, group_id: int):
+    """Put a commander into the group."""
+    form = request.state.form
+    commander = form.get('commander', '')
+    role = form.get('role', 'member')
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        group = session.get(deposits_orm.Group, group_id)
+        if group is None:
+            raise fastapi.HTTPException(404)
+
+        row = session.scalar(sa.select(deposits_orm.Commander)
+                             .where(deposits_orm.Commander.name == commander.strip(),
+                                    deposits_orm.Commander.deleted_time.is_(None)))
+        if row is None:
+            return _back('/groups?error=' + urllib.parse.quote('No commander of that name.'))
+
+        known = session.scalar(sa.select(deposits_orm.GroupMember)
+                               .where(deposits_orm.GroupMember.group_id == group.id,
+                                      deposits_orm.GroupMember.commander_id == row.id))
+        if known is not None:
+            return _back('/groups?error=' + urllib.parse.quote(
+                'That commander is in the group already.'))
+
+        session.add(deposits_orm.GroupMember(group_id=group.id, commander_id=row.id,
+                                            role=role if role in deposits_discord.GROUP_ROLES
+                                            else 'member', added_time=_now()))
+        deposits_util.audit(session, 'group.member', actor=_admin.get() or 'main',
+                            subject=row.name, detail={'group': group.name, 'role': role})
+        session.commit()
+
+    _log(f'{commander!r} added to group {group_id}')
+
+    return _back('/groups?done=add')
+
+
+@app.post('/groups/{group_id}/role')
+async def set_member_role(request: fastapi.Request, group_id: int):
+    """Change one member's role in the group."""
+    form = request.state.form
+    commander = form.get('commander', '')
+    role = form.get('role', 'member')
+    if role not in deposits_discord.GROUP_ROLES:
+        return _back('/groups?error=' + urllib.parse.quote('That is not a group role.'))
+
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        member = session.scalar(
+            sa.select(deposits_orm.GroupMember)
+            .join(deposits_orm.Commander,
+                  deposits_orm.GroupMember.commander_id == deposits_orm.Commander.id)
+            .where(deposits_orm.GroupMember.group_id == group_id,
+                   deposits_orm.Commander.name == commander.strip()))
+        if member is None:
+            return _back('/groups?error=' + urllib.parse.quote('That commander is not in the '
+                                                              'group.'))
+
+        member.role = role
+        deposits_util.audit(session, 'group.role', actor=_admin.get() or 'main',
+                            subject=commander.strip(), detail={'group': group_id, 'role': role})
+        session.commit()
+
+    return _back('/groups?done=role')
+
+
+@app.post('/groups/{group_id}/remove')
+async def remove_member(request: fastapi.Request, group_id: int):
+    """Take a commander out of the group."""
+    commander = request.state.form.get('commander', '')
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        member = session.scalar(
+            sa.select(deposits_orm.GroupMember)
+            .join(deposits_orm.Commander,
+                  deposits_orm.GroupMember.commander_id == deposits_orm.Commander.id)
+            .where(deposits_orm.GroupMember.group_id == group_id,
+                   deposits_orm.Commander.name == commander.strip()))
+        if member is None:
+            return _back('/groups?error=' + urllib.parse.quote('That commander is not in the '
+                                                              'group.'))
+
+        session.delete(member)
+        deposits_util.audit(session, 'group.remove', actor=_admin.get() or 'main',
+                            subject=commander.strip(), detail={'group': group_id})
+        session.commit()
+
+    return _back('/groups')
+
+
+@app.post('/groups/{group_id}/delete')
+async def delete_group(request: fastapi.Request, group_id: int):
+    """Delete the group: its members and webhooks go with it, the spots keep their sharing."""
+    confirm = request.state.form.get('confirm', '')
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        group = session.get(deposits_orm.Group, group_id)
+        if group is None:
+            raise fastapi.HTTPException(404)
+
+        if confirm.strip() != group.name:
+            return _page('Groups', f'<p class="bad">Type the name {_e(group.name)} exactly to '
+                         f'delete the group.</p>', '/groups')
+
+        name = group.name
+        session.execute(sa.delete(deposits_orm.GroupMember)
+                        .where(deposits_orm.GroupMember.group_id == group.id))
+        session.execute(sa.delete(deposits_orm.GroupWebhook)
+                        .where(deposits_orm.GroupWebhook.group_id == group.id))
+        deposits_util.audit(session, 'group.delete', actor=_admin.get() or 'main', subject=name)
+        session.delete(group)
+        session.commit()
+
+    _log(f'group {name!r} deleted')
+
+    return _back('/groups?done=delete')
 
 # --- the commander's own pages ------------------------------------------------------------
 def _mine(request):
@@ -1428,7 +1729,8 @@ def my_profile(request: fastapi.Request, done: str = '', error: str = ''):
 
 
 @app.post('/me/key/show')
-def my_key_show(request: fastapi.Request, commander: str = fastapi.Form('')):
+async def my_key_show(request: fastapi.Request):
+    commander = request.state.form.get('commander', '')
     """The whole access key of one of the account's own names (counted in the audit log)."""
     account, mine = _mine(request)
     if account is None or not deposits_login.csrf_ok(request, request.state.form.get('csrf', '')):
@@ -1872,7 +2174,8 @@ it keep it. Undo: restore a backup.</p>{capped}{bulk}<div class="panel">{lines}<
 
 
 @app.post('/deposits/{deposit_id}/delete')
-def delete_one(deposit_id: int, back: str = fastapi.Form('/deposits')):
+async def delete_one(request: fastapi.Request, deposit_id: int):
+    back = request.state.form.get('back', '/deposits')
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         deposit = session.get(deposits_orm.Deposit, deposit_id)
         if deposit is None:
@@ -1887,7 +2190,8 @@ def delete_one(deposit_id: int, back: str = fastapi.Form('/deposits')):
 
 
 @app.post('/commanders/{commander_id}/delete-deposits')
-def delete_all(commander_id: int, confirm: str = fastapi.Form('')):
+async def delete_all(request: fastapi.Request, commander_id: int):
+    confirm = request.state.form.get('confirm', '')
     Deposit = deposits_orm.Deposit
 
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
@@ -1970,7 +2274,9 @@ def blacklist():
 
 
 @app.post('/blacklist')
-def blacklist_add(name: str = fastapi.Form(''), address: str = fastapi.Form('')):
+async def blacklist_add(request: fastapi.Request):
+    name = request.state.form.get('name', '')
+    address = request.state.form.get('address', '')
     name, address = name.strip(), address.strip()
     Blacklist = deposits_orm.Blacklist
 
@@ -2029,3 +2335,6 @@ def blacklist_remove(entry_id: int):
          f'{len(rows)} deposits shared again')
 
     return _back('/blacklist')
+
+
+include_discord()

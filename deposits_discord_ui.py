@@ -297,8 +297,7 @@ def group_webhooks(request: fastapi.Request):
                 f'only the webhook id. The whole team server\'s own webhooks stay with an '
                 f'admin.</p>')
 
-    return admin._page('Discord webhooks of my groups', body, '/groups/webhooks',
-                    request=request)
+    return admin._page('Discord webhooks of my groups', body, '/groups/webhooks')
 
 
 def _owner_group(session, request, group_id):
