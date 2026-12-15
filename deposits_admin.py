@@ -1,23 +1,22 @@
 """Admin web UI: commanders and keys, status, backups, find and delete deposits.
 
 Runs in the server process (deposits_server lifespan) on ADMIN_HOST:ADMIN_PORT,
-default 127.0.0.1:9001, only when ADMIN_PASSWORD (12+ characters) is set. HTTP Basic auth,
-any user name. Plain http: keep the port off the https proxy and the internet (127.0.0.1,
-a LAN address, or an SSH tunnel).
+default 127.0.0.1:9001, only when ADMIN_PASSWORD (12+ characters) is set. Login and sessions:
+deposits_login. Plain http: 127.0.0.1, a LAN address or an SSH tunnel; on the internet only behind
+an https proxy named in ADMIN_PROXY, with ADMIN_TOTP.
 """
+import asyncio
 import base64
-import binascii
-import collections
+import contextvars
 import datetime
+import hashlib
 import html
 import ipaddress
 import logging
 import math
 import os
-import secrets
 import socket
 import threading
-import time
 import unicodedata
 import urllib.parse
 
@@ -29,20 +28,23 @@ import sqlalchemy.orm
 import uvicorn
 
 import deposits_config
+import deposits_auth
+import deposits_login
+import deposits_migration
 import deposits_orm
 import deposits_update
 import deposits_util
 
-PASSWORD = deposits_config.get('ADMIN_PASSWORD', '')
+# Read by install.sh / install.bat.
+PASSWORD = deposits_login.PASSWORD
 HOST = deposits_config.get('ADMIN_HOST', '127.0.0.1')
 PORT = deposits_config.get('ADMIN_PORT', 9001)
 
-# Characters.
-MIN_PASSWORD = 12
+# What commanders enter as Server URL; shown behind a key link.
+TEAM_URL = deposits_config.get('TEAM_URL', '')
 
-# Wrong passwords per client address within FAIL_WINDOW_S; then 429.
-FAILS_ALLOWED = 10
-FAIL_WINDOW_S = 600
+# Bytes of a form; the longest is a commander name.
+MAX_FORM = 16 * 1024
 
 # Deposits on the Deposits page, newest uploads first; then grouped by system.
 LIST_MAX = 2000
@@ -50,22 +52,51 @@ LIST_MAX = 2000
 # As deposits_server.MAX_NAME.
 MAX_NAME = 64
 
+# As deposits_server.MAX_ADDRESS.
+MAX_ADDRESS = 2 ** 62
+
+# Rig count -> medal, more than the last: the last. As the plugin's rs_core/medal (4, 5, 6-7) with
+# its colours (rs_core/palette) in STYLE.
+MEDALS = {4: 'bronze', 5: 'silver', 6: 'gold'}
+
 # Choices for "Team download" when adding a commander, d.
 TRIAL_DAYS = (3, 7, 14, 30, 90)
 
 logger = logging.getLogger('deposits_server')
 app = fastapi.FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
-# Client address -> monotonic times of wrong passwords.
-_fails = collections.defaultdict(collections.deque)
-_fails_lock = threading.Lock()
+# Who sends the request, set by guard: '' main login, else the commander's name.
+_admin = contextvars.ContextVar('admin')
+
+# One database upload at a time: each may take MAX_FILE in /tmp (memory on some systems) and on disk.
+_upload_slot = asyncio.Lock()
+
+# Copy button of _copy. execCommand: navigator.clipboard is missing on plain http (LAN address).
+COPY_JS = """
+document.currentScript.previousElementSibling.querySelector('.copy').addEventListener('click',
+  event => {
+    getSelection().selectAllChildren(event.target.previousElementSibling);
+    if (document.execCommand('copy')) event.target.textContent = 'Copied';
+  });
+"""
+
+# Key link: a browser uses it up on opening; the preview of a chat runs no script and does not.
+OPEN_JS = 'document.forms[0].submit();'
+
+
+def _script_hash(script):
+    """CSP source of an inline script."""
+    return f"'sha256-{base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()}'"
+
 
 # Referrer-Policy: no-referrer makes browsers send Origin: null on POST.
 HEADERS = {
     'X-Frame-Options': 'DENY',
+    'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'no-store',
     'Referrer-Policy': 'same-origin',
     'Content-Security-Policy': ("default-src 'none'; style-src 'unsafe-inline'; "
+                                f"script-src {_script_hash(COPY_JS)} {_script_hash(OPEN_JS)}; "
                                 "form-action 'self'; frame-ancestors 'none'"),
 }
 
@@ -108,6 +139,15 @@ section { display: flex; flex-direction: column; gap: 12px; }
 .label { font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
 .big { font: 600 32px/1.1 var(--mono); } .mono, code { font-family: var(--mono); }
 .dim { color: var(--dim); }
+.note { padding: 10px 16px; border: 1px solid var(--okbg); background: #16241c;
+  color: var(--ok); font-weight: 600; }
+.box { background: var(--panel); border: 1px solid var(--line); padding: 16px;
+  display: flex; flex-direction: column; gap: 10px; }
+.box label { display: flex; flex-direction: column; gap: 4px; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line);
+  vertical-align: middle; }
+th { font-size: 12px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
 .bad { color: var(--bad); font-weight: 600; } .warn { color: var(--accent); font-weight: 600; }
 .clip { overflow-wrap: anywhere; }
 .crew { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
@@ -123,6 +163,10 @@ button { font: 500 13px "Segoe UI", system-ui, sans-serif; min-height: 36px; pad
 button:hover { border-color: var(--soft); color: var(--text); }
 button.primary { background: var(--accent); color: var(--bg); border-color: var(--accent);
   font-weight: 600; }
+input[type=file] { padding: 6px 10px; }
+.inline { display: inline; }
+button.link { padding: 0; border: 0; background: none; color: var(--accent); font: inherit;
+  text-decoration: underline; }
 button.ghost { color: var(--accent); border-color: var(--accent); }
 button.danger { color: var(--bad); border-color: var(--badedge); }
 input, select { font: 14px "Segoe UI", system-ui, sans-serif; min-height: 36px; padding: 0 10px;
@@ -135,16 +179,29 @@ details.del summary { list-style: none; display: inline-flex; align-items: cente
 details.del summary::-webkit-details-marker { display: none; }
 details.del[open] { flex-basis: 100%; }
 details.del form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+details.del form p { flex-basis: 100%; }
 .panel { background: var(--panel); border: 1px solid var(--line); }
 .sys summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px;
   padding: 10px 16px; cursor: pointer;
   border-top: 1px solid var(--line); list-style: none; }
 .sys:first-child summary { border-top: 0; }
 .sys summary::-webkit-details-marker { display: none; }
+.medal { display: inline-block; width: 20px; height: 20px; border-radius: 50%; text-align: center;
+  font: 700 12px/20px var(--mono); color: var(--bg); }
+.medal.gold { background: #f5c542; } .medal.silver { background: #c4ccd6; }
+.medal.bronze { background: #cd7f32; }
+b.gold { color: #f5c542; } b.silver { color: #c4ccd6; } b.bronze { color: #cd7f32; }
 .sys summary::before { content: "\\25B8"; font-family: var(--mono); color: var(--dim); }
 .sys[open] summary { border-left: 3px solid var(--accent); }
 .sys[open] summary::before { content: "\\25BE"; color: var(--accent); }
+.sys summary > b { flex: 0 0 240px; overflow-wrap: anywhere; }
+/* No medal: its 20px and the gap stay free. */
+.sys summary > b + .mono { margin-left: 32px; }
 .scroll { overflow-x: auto; padding: 0 16px 12px 36px; }
+/* SPOT_COLUMNS and 82px for Delete: no sideways scrolling in a window of 1440px. */
+.spots { table-layout: fixed; min-width: 1105px; font-size: 13px; } .spots td { overflow-wrap: anywhere; }
+.spots th, .spots td { padding-right: 10px; }
+.spots .mono, .spots button { white-space: nowrap; }
 table { border-collapse: collapse; width: 100%; }
 th, td { padding: 6px 12px 6px 0; text-align: left; border-bottom: 1px solid var(--line); }
 th { font-size: 11px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase;
@@ -152,7 +209,37 @@ th { font-size: 11px; font-weight: 600; letter-spacing: .1em; text-transform: up
 tr.dim td { color: var(--dim); } td form { margin: 0; }
 .key code { display: block; padding: 12px 16px; background: var(--panel);
   border: 1px solid var(--accent); font-size: 15px; overflow-wrap: anywhere; }
+.copy { margin-top: 8px; }
+.box { display: flex; flex-direction: column; gap: 16px; padding: 20px 24px;
+  background: var(--panel); border: 1px solid var(--line); }
+.box.hot { border-color: var(--accent); } .box > button { align-self: flex-start; }
+.box .key { display: flex; flex-wrap: wrap; gap: 8px; } .box .copy { margin: 0; }
+.box .key code { flex: 1 1 300px; min-width: 0; padding: 8px 12px; background: var(--bg); }
+.box label > b, legend { display: block; margin-bottom: 6px; font-weight: 600; }
+.box input[name=name] { width: 340px; }
+.choice { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px;
+  margin: 0; padding: 0; border: 0; }
+.choice label { display: grid; grid-template-columns: 20px 1fr; gap: 0 10px; padding: 12px 14px;
+  border: 1px solid var(--edge); background: var(--bg); cursor: pointer; }
+.choice label:has(> input:checked) { border-color: var(--accent); }
+.choice label:not(:has(> input:checked)) select { visibility: hidden; }
+.choice input { min-height: 0; margin: 3px 0 0; align-self: start; accent-color: var(--accent); }
+.choice span { grid-column: 2; color: var(--dim); }
+.choice select { min-height: 30px; padding: 0 6px; }
+.once { padding: 12px 16px; border: 1px solid var(--accent); background: var(--warnbg);
+  color: var(--accent); font-size: 16px; font-weight: 600; }
 p { margin: 0; }
+.login { max-width: 360px; margin: 12vh auto; padding: 24px; }
+.login.wide { max-width: 520px; margin-top: 4vh; display: block; }
+.login.wide > * { margin-bottom: 16px; } .qr svg { display: block; max-width: 100%; }
+.filter { display: flex; gap: 8px; margin: 0 0 16px; }
+.filter a { padding: 6px 12px; border: 1px solid var(--edge); color: var(--soft);
+  text-decoration: none; }
+.filter a.on { background: var(--accent); border-color: var(--accent); color: #14181d; }
+.more summary { cursor: pointer; color: var(--accent); padding: 8px 0; }
+.more > * { margin-bottom: 12px; } .more input { width: 100%; }
+.login > p { margin-top: 12px; } .login form { display: flex; flex-direction: column; gap: 8px; }
+.side .out { margin-top: auto; }
 """
 
 LOGO = ('<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#f0a43a" '
@@ -160,8 +247,14 @@ LOGO = ('<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#f0
         'aria-hidden="true"><path d="M12 2l8 5v10l-8 5-8-5V7z"/>'
         '<path d="M12 2v20M4 7l16 10M20 7L4 17"/></svg>')
 
-NAV = (('/', 'Control room'), ('/#commanders', 'Commanders'), ('/deposits', 'Deposits'),
-       ('/#backups', 'Backups'))
+NAV = (('/', 'Control room'), ('/commanders', 'Commanders'), ('/accounts', 'Accounts'),
+       ('/groups', 'Groups'), ('/deposits', 'Deposits'), ('/requests', 'Requests'),
+       ('/#backups', 'Backups'), ('/audit', 'Audit log'), ('/blacklist', 'Blacklist'),
+       ('/discord', 'Discord'), ('/me', 'My profile'))
+
+# A commander's own pages (role 'user'): no accounts, no other names, no log.
+NAV_COMMANDER = (('/deposits', 'My deposits'), ('/me', 'My profile'),
+                 ('/groups/webhooks', 'Group webhooks'), ('/me/password', 'Password'))
 
 
 def _local(host):
@@ -180,8 +273,8 @@ def _local(host):
 
 
 def start():
-    """Admin UI in a daemon thread. Off, with an ERROR line, when ADMIN_PASSWORD is under
-    12 characters, ADMIN_HOST is not a loopback/LAN address, or ADMIN_PORT is taken;
+    """Admin UI in a daemon thread. Off, with an ERROR line, on a setting deposits_login
+    refuses, when ADMIN_HOST is not a loopback/LAN address, or ADMIN_PORT is taken;
     the upload server runs on.
     Details: docs/code.md#deposits_admin
     """
@@ -189,9 +282,9 @@ def start():
         logger.info('admin UI off: ADMIN_PASSWORD not set in .env')
         return
 
-    if len(PASSWORD) < MIN_PASSWORD:
-        logger.error(f'admin UI off: ADMIN_PASSWORD in .env needs {MIN_PASSWORD} characters '
-                     f'or more')
+    error = deposits_login.settings_error()
+    if error:
+        logger.error(f'admin UI off: {error}')
         return
 
     if not _local(HOST):
@@ -206,9 +299,15 @@ def start():
         logger.error(f'admin UI off: port {PORT} on {HOST} is taken; set ADMIN_PORT in .env')
         return
 
-    server = uvicorn.Server(uvicorn.Config(app, host=HOST, port=PORT, log_level='warning'))
+    # log_config None: the default one would reset the handlers of deposits_log.start().
+    server = uvicorn.Server(uvicorn.Config(app, host=HOST, port=PORT, log_level='warning',
+                                           log_config=None,
+                                           proxy_headers=bool(deposits_login.PROXY),
+                                           forwarded_allow_ips=deposits_login.PROXY))
     threading.Thread(target=server.run, name='admin', daemon=True).start()
-    logger.info(f'admin UI on http://{HOST}:{PORT}/ (password: ADMIN_PASSWORD in .env)')
+    code = 'on' if deposits_login.TOTP_KEY else 'off'
+    logger.info(f'admin UI on http://{HOST}:{PORT}/ (password: ADMIN_PASSWORD in .env, '
+                f'authenticator code {code})')
 
 
 def _now():
@@ -216,80 +315,122 @@ def _now():
     return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 
 
-def _password_ok(header):
-    """Whether an `Authorization: Basic` header carries PASSWORD (any user name)."""
-    scheme, _, encoded = (header or '').partition(' ')
-    if scheme.lower() != 'basic':
-        return False
-
-    try:
-        decoded = base64.b64decode(encoded, validate=True).decode('utf-8')
-    except (binascii.Error, UnicodeDecodeError):
-        return False
-
-    _, _, given = decoded.partition(':')
-
-    return secrets.compare_digest(given.encode(), PASSWORD.encode())
-
-
-def _locked(client, failed=False):
-    """True when `client` had FAILS_ALLOWED wrong passwords in FAIL_WINDOW_S;
-    with `failed` counts one more."""
-    now = time.monotonic()
-
-    with _fails_lock:
-        times = _fails[client]
-        while times and now - times[0] > FAIL_WINDOW_S:
-            times.popleft()
-
-        if failed:
-            times.append(now)
-
-        return len(times) >= FAILS_ALLOWED
-
-
 def _same_origin(request):
     """POST from a page of this UI: Sec-Fetch-Site same-origin (browsers set it, pages cannot),
-    else Origin host:port equal to Host. Blocks forms posted from other sites (Basic auth is sent
-    along)."""
+    else Origin host:port equal to Host. Blocks forms posted from other sites."""
     site = request.headers.get('sec-fetch-site')
     if site is not None:
         return site == 'same-origin'
 
-    origin = request.headers.get('origin')
+    try:
+        origin = urllib.parse.urlsplit(request.headers.get('origin', '')).netloc
+    except ValueError:
+        return False
 
-    return bool(origin) and urllib.parse.urlsplit(origin).netloc == request.headers.get('host')
+    return bool(origin) and origin == request.headers.get('host')
 
 
-def _text(message, status, headers=HEADERS):
-    return fastapi.responses.PlainTextResponse(message, status, headers=headers)
+def _text(message, status):
+    return fastapi.responses.PlainTextResponse(message, status)
+
+
+def _is_upload(request):
+    """Whether the request sends a file to a valid upload link: only then a large body is read,
+    and the link alone is enough (curl sends no Origin)."""
+    path = request.scope['path']
+
+    return (request.method == 'POST' and path.startswith('/migrate/')
+            and deposits_migration.is_open(path[len('/migrate/'):]))
+
+
+def _refusal(request, upload):
+    """(message, status) for a request that gets no page, None when it may go on."""
+    error = deposits_login.proxy_error(request)
+    if error:
+        return f'Refused: {error}', 403
+
+    if request.method != 'POST':
+        return None
+
+    length = request.headers.get('content-length', '')
+    if not (length.isascii() and length.isdigit()) or 'transfer-encoding' in request.headers:
+        return 'Content-Length required', 411
+
+    if upload and _upload_slot.locked():
+        return 'Another upload is running: try again in a minute.', 409
+
+    most = deposits_migration.MAX_FILE if upload else MAX_FORM
+    if int(length) > most:
+        return f'Form over {most} bytes', 413
+
+    if not upload and not _same_origin(request):
+        return 'Refused: form not sent from this admin page.', 403
+
+    return None
 
 
 @app.middleware('http')
 async def guard(request, call_next):
-    """Password, guess limit, same-origin POSTs, security headers on every answer.
+    """Proxy rules, form size, same-origin POSTs, session, security headers on every answer.
+    Without a session only /login and one-time links (login, access key, database upload).
     Details: docs/code.md#deposits_admin
     """
-    client = request.client.host if request.client else '?'
-    if _locked(client):
-        return _text('Too many wrong passwords: wait 10 minutes.', 429)
+    upload = _is_upload(request)
+    refused = _refusal(request, upload)
 
-    header = request.headers.get('authorization')
-    if not _password_ok(header):
-        if header:
-            _locked(client, failed=True)
+    # One read of the body per request; the views take their fields from here (never a second
+    # `await request.form()`: starlette refuses it).
+    request.state.form = {}
+    if not refused and request.method == 'POST' and not upload:
+        try:
+            request.state.form = dict(await request.form())
+        except Exception:                       # a broken body: the view answers it
+            request.state.form = {}
 
-        challenge = 'Basic realm="RhinoSpotter team server", charset="UTF-8"'
-        return _text('Password required (ADMIN_PASSWORD in .env).', 401,
-                     headers={**HEADERS, 'WWW-Authenticate': challenge})
+    # Not request.url.path: that one is parsed from the Host header, too.
+    path = request.scope['path']
+    links = ('/key/', '/migrate/')
+    is_open = (path in ('/login', '/login/code', '/favicon.svg', '/favicon.ico')
+               or path.startswith(links))
+    who = None
 
-    if request.method == 'POST' and not _same_origin(request):
-        return _text('Refused: form not sent from this admin page.', 403)
+    if not refused and not is_open:
+        who = deposits_login.logged_in(request)
+        _admin.set(who)
 
-    response = await call_next(request)
+    if refused:
+        response = _text(*refused)
+    elif upload:
+        async with _upload_slot:
+            response = await call_next(request)
+    elif is_open or who is not None:
+        response = await call_next(request)
+    else:
+        response = _back('/login')
+
     response.headers.update(HEADERS)
+    if request.url.scheme == 'https':
+        response.headers['Strict-Transport-Security'] = 'max-age=31536000'
 
     return response
+
+
+def _log(message):
+    """INFO line of a change, with the name of the admin unless it is the main login."""
+    who = _admin.get()
+    logger.info(f'admin{f" {who!r}" if who else ""}: {message}')
+
+
+def _main_login():
+    """Dependency: 403 unless the main login sends the request."""
+    if _admin.get() != '':
+        raise fastapi.HTTPException(403, 'Only the main login (ADMIN_PASSWORD) can do this.')
+
+
+def _may_change(commander):
+    """403 when an invited admin changes another admin, or themselves."""
+    if commander.role.name == 'admin':
+        _main_login()
 
 
 def _e(value):
@@ -305,21 +446,71 @@ def _plural(count, word):
     return f'{count} {word}{"s" if count != 1 else ""}'
 
 
-def _page(title, body, here=''):
-    """Whole page: side bar with NAV (`here` = the href marked current), `title` as h1,
-    then `body`."""
-    links = ''.join(f'<a href="{href}"{" class=on" if href == here else ""}>{label}</a>'
-                    for href, label in NAV)
+FAVICON = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="32" height="32">'
+           '<rect width="24" height="24" rx="5" fill="#0e1114"/>'
+           '<g fill="none" stroke="#f0a43a" stroke-width="1.8" stroke-linejoin="round">'
+           '<path d="M12 2l8 5v10l-8 5-8-5V7z"/><path d="M12 2v20M4 7l16 10M20 7L4 17"/></g></svg>')
+FAVICON_LINK = ('<link rel="icon" href="/favicon.svg" type="image/svg+xml">'
+                '<link rel="alternate icon" href="/favicon.ico" sizes="32x32">')
 
+
+def _html(title, inner, status=200):
+    """Whole HTML document around `inner`."""
     return fastapi.responses.HTMLResponse(
         f'<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
         f'<meta name="viewport" content="width=device-width, initial-scale=1">'
-        f'<title>{_e(title)} · RhinoSpotter team server</title><style>{STYLE}</style>'
-        f'</head><body><div class="shell"><aside class="side"><div class="brand">{LOGO}'
+        f'<title>{_e(title)} · RhinoSpotter team server</title>{FAVICON_LINK}'
+        f'<style>{STYLE}</style>'
+        f'</head><body>{inner}</body></html>', status)
+
+
+def _nav(admin=True):
+    """The side bar's links: everything for the main login, the commander's own pages for a
+    commander (`NAV_COMMANDER`)."""
+    return NAV if admin else NAV_COMMANDER
+
+
+def _page(title, body, here='', admin=True, message=''):
+    """Whole page: side bar with `_nav(admin)` (`here` = the href marked current), `title` as h1,
+    `message` above the body, then `body`."""
+    links = ''.join(f'<a href="{href}"{" class=on" if href == here else ""}>{label}</a>'
+                    for href, label in _nav(admin))
+    said = f'<p class="note">{_e(message)}</p>' if message else ''
+
+    return _html(title, (
+        f'<div class="shell"><aside class="side"><div class="brand">{LOGO}'
         f'<div><b>RHINOSPOTTER</b>'
         f'<span>team server {_e(deposits_update.VERSION)}</span></div></div>'
-        f'<nav aria-label="Sections">{links}</nav></aside>'
-        f'<main><h1>{_e(title)}</h1>{body}</main></div></body></html>')
+        f'<nav aria-label="Sections">{links}</nav>'
+        f'<form class="out" method="post" action="/logout"><button>Log out</button></form></aside>'
+        f'<main><h1>{_e(title)}</h1>{said}{body}</main></div>'))
+
+
+# --- Bausteine, die die Discord-UI mitbringt: hier auf das abgebildet, was diese Fassung hat.
+def _csrf(view):
+    """Marker für die Views der Discord-UI: der guard prüft jeden POST dieses Servers
+    (same-origin, Formgröße, Sitzung), ein eigener Token-Durchgriff ist hier nicht nötig."""
+    return view
+
+
+def _not_allowed(who=None):
+    """403 in the page's own design: someone is logged in but this account may not go there."""
+    return _html('Not allowed', (
+        '<div class="shell"><main><h1>Not allowed</h1>'
+        '<p>Not allowed for this account: ask an admin of this team server.</p>'
+        f'<p><a class="button" href="/">{"Back to the control room" if who else "Log in"}</a></p>'
+        '</main></div>'), 403)
+
+
+def _text_page(title, body):
+    """A page without a session (a refusal shown to someone not logged in)."""
+    return _html(title, f'<main><h1>{_e(title)}</h1>{body}</main>')
+
+
+def _locked(client, failed=False, name=None):
+    """Guess limit hook of the newer Discord code; this release keeps the limit in
+    deposits_login (per address), so nothing to do here."""
+    return None
 
 
 def _back(to='/'):
@@ -368,13 +559,25 @@ def _release_line():
     return 'off', 'Server running · release not checked yet, or no network'
 
 
-def _commander_card(c, spotted, now):
-    """One commander card on the control room: badge, key start, role, actions."""
+def _login_state(login, now):
+    """What the card of a commander with role admin says about their admin login. In this fork the
+    login belongs to the account behind the name, so the card names that account."""
+    if login is None:
+        return 'no account yet'
+
+    return f'account {login.name} · {"password set" if login.password_hash else "no password yet"}'
+
+
+def _commander_card(c, spotted, now, login, link_end, here_only):
+    """One commander card on the commanders page: badge, role, actions. `link_end`: end of a key
+    link nobody opened yet, or None. `here_only`: admin page open on this PC only (_hand_over)."""
     on = c.active
     trial = deposits_util.on_trial(c, now)
 
     if not on:
         badge = ('DISABLED', ' off')
+    elif link_end:
+        badge = ('LINK NOT OPENED' if now <= link_end else 'LINK EXPIRED', ' off')
     elif trial:
         badge = ('TRIAL', ' trial')
     else:
@@ -393,30 +596,55 @@ def _commander_card(c, spotted, now):
         allow = (f'<form method="post" action="/commanders/{c.id}/trial">'
                  f'<button class="ghost">Allow download now</button></form>')
 
-    other_role = 'user' if c.role.name == 'admin' else 'admin'
-    role_button = 'Make user' if c.role.name == 'admin' else 'Make admin'
+    is_admin = c.role.name == 'admin'
+    other_role = 'user' if is_admin else 'admin'
+    role_button = 'Make user' if is_admin else 'Make admin'
+    main = _admin.get() == ''
+    state = f'<div class="dim">{_login_state(login, now)}</div>' if is_admin else ''
+
+    waiting = ''
+    if link_end and now <= link_end:
+        hours = math.ceil((link_end - now).total_seconds() / 3600)
+        waiting = f'<div class="dim">one-time link valid for {hours} h</div>'
+
+    link = ''
+
+    role = (f'<form method="post" action="/commanders/{c.id}/role">'
+            f'<input type="hidden" name="role" value="{other_role}">'
+            f'<button>{role_button}</button></form>')
+
+    # Only the main login changes admins and roles, and sees admins' keys.
+    change = ''
+    key = ''
+    key_link = ''
+    if main or not is_admin:
+        if here_only:
+            key = (f'key <code>{_e(c.access_key[:4])}...</code> <form class="inline" method="post" '
+                   f'action="/commanders/{c.id}/key"><button class="link">show</button></form> · ')
+        elif link_end and on:
+            key_link = (f'<form method="post" action="/commanders/{c.id}/link">'
+                        f'<button class="ghost">New link</button></form>')
+        elif on:
+            key_link = (f'<form method="post" action="/commanders/{c.id}/key">'
+                        f'<button>New key link...</button></form>')
+
+        change = (f'<form method="post" action="/commanders/{c.id}/active">'
+                  f'<input type="hidden" name="active" value="{0 if on else 1}">'
+                  f'<button>{"Disable" if on else "Enable"}</button></form>'
+                  f'{role if main else ""}'
+                  + _confirm(f'/commanders/{c.id}/delete', 'Delete...', c.name, 'Delete'))
     deposits_link = f'/deposits?commander={urllib.parse.quote(c.name)}'
 
     return (f'<div class="card"><div class="head"><b>{_e(c.name)}</b>'
             f'<span class="badge{badge[1]}">{badge[0]}</span></div>'
-            f'<div class="mono dim">key <code>{_e(c.access_key[:4])}...</code> · '
-            f'{_e(c.role.name)} · '
-            f'<a href="{deposits_link}">{spotted.get(c.id, 0)} spotted</a></div>{until}'
-            f'<div class="acts">{allow}<form method="post" action="/commanders/{c.id}/active">'
-            f'<input type="hidden" name="active" value="{0 if on else 1}">'
-            f'<button>{"Disable" if on else "Enable"}</button></form>'
-            f'<form method="post" action="/commanders/{c.id}/role">'
-            f'<input type="hidden" name="role" value="{other_role}">'
-            f'<button>{role_button}</button></form>'
-            + _confirm(f'/commanders/{c.id}/delete', 'Delete...', c.name, 'Delete')
-            + '</div></div>')
+            f'<div class="mono dim">{key}{_e(c.role.name)} · '
+            f'<a href="{deposits_link}">{spotted.get(c.id, 0)} spotted</a></div>{waiting}{until}'
+            f'{state}<div class="acts">{allow}{link}{key_link}{change}</div></div>')
 
 
 def _home_counts(session):
-    """(live, deleted, newest upload time, {commander id: live deposits spotted}, commanders
-    not deleted, deleted commanders) for the control room."""
+    """(live deposits, deleted ones, newest upload time) for the control room."""
     Deposit = deposits_orm.Deposit
-    Commander = deposits_orm.Commander
     count = sa.func.count(Deposit.id)
 
     statement = sa.select(count).where(Deposit.deleted_time.is_(None))
@@ -428,7 +656,16 @@ def _home_counts(session):
     statement = sa.select(sa.func.max(Deposit.uploaded_time))
     newest = session.scalar(statement)
 
-    statement = (sa.select(Deposit.commander_id, count)
+    return live, deleted, newest
+
+
+def _crew(session):
+    """(commanders not deleted, by name; deleted commanders; {commander id: live deposits
+    spotted})."""
+    Deposit = deposits_orm.Deposit
+    Commander = deposits_orm.Commander
+
+    statement = (sa.select(Deposit.commander_id, sa.func.count(Deposit.id))
                  .where(Deposit.deleted_time.is_(None))
                  .group_by(Deposit.commander_id))
     spotted = dict(session.execute(statement).all())
@@ -441,19 +678,153 @@ def _home_counts(session):
     statement = sa.select(sa.func.count(Commander.id)).where(Commander.deleted_time.is_not(None))
     gone = session.scalar(statement)
 
-    return live, deleted, newest, spotted, commanders, gone
+    return commanders, gone, spotted
+
+
+def _login_page(message='', status=200):
+    named = deposits_login.has_named()
+    name = ''
+    if named:
+        name = ('<label for="name">Commander name</label>'
+                '<input id="name" name="name" autocomplete="username" autofocus>'
+                '<p class="dim">Main admin: leave this empty.</p>')
+
+    whose = '' if named else '<p class="dim">ADMIN_PASSWORD in .env on the server.</p>'
+
+    return _html('Admin login', (
+        f'<main class="panel login"><h1>Admin login</h1>'
+        f'<p><b>Players need no login.</b> They only enter their access key in EDMC, in the '
+        f'RhinoSpotter settings.</p><p class="bad">{_e(message)}</p>'
+        f'<form method="post" action="/login">{name}<label for="password">Password</label>'
+        f'<input id="password" name="password" type="password" '
+        f'autocomplete="current-password" required{"" if named else " autofocus"}>{whose}'
+        f'<button class="primary">Log in</button></form>'
+        f'<p class="dim">You stay logged in for {deposits_login.SESSION_S // 3600} hours on this '
+        f'device. New admin: ask the main admin for a login link.</p></main>'), status)
+
+
+def _code_page(message='', status=200):
+    """Second page, after the right password of a login with an authenticator key."""
+    return _html('Code', (
+        f'<main class="panel login"><h1>Code</h1>'
+        f'<p>The 6 digits your authenticator app shows now.</p><p class="bad">{_e(message)}</p>'
+        f'<form method="post" action="/login/code">'
+        f'<input name="code" inputmode="numeric" maxlength="7" autocomplete="one-time-code" '
+        f'aria-label="Code" required autofocus><button class="primary">Log in</button></form>'
+        f'<p class="dim"><a href="/login">Back</a></p></main>'), status)
+
+
+def _with_cookie(request, response, name, token, seconds):
+    response.set_cookie(name, token, max_age=seconds, httponly=True, samesite='strict',
+                        secure=request.url.scheme == 'https')
+
+    return response
+
+
+def _logged_in(request, token):
+    """To the control room, with the session cookie."""
+    response = _with_cookie(request, _back(), deposits_login.COOKIE, token,
+                            deposits_login.SESSION_S)
+    response.delete_cookie(deposits_login.CODE_COOKIE)
+
+    return response
+
+
+@app.get('/favicon.svg')
+def favicon_svg():
+    """The tab icon: the side bar's mark, public like the login page."""
+    return fastapi.responses.Response(FAVICON, media_type='image/svg+xml',
+                                      headers={'Cache-Control': 'public, max-age=86400'})
+
+
+@app.get('/favicon.ico')
+def favicon_ico():
+    """The same mark as an .ico beside this module, read once and kept."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'favicon.ico')
+    try:
+        with open(path, 'rb') as handle:
+            data = handle.read()
+    except OSError:
+        return fastapi.responses.Response(status_code=404)
+
+    return fastapi.responses.Response(data, media_type='image/vnd.microsoft.icon',
+                                      headers={'Cache-Control': 'public, max-age=86400'})
+
+
+@app.get('/login')
+def login_page():
+    return _login_page()
+
+
+@app.post('/login')
+async def login(request: fastapi.Request):
+    # Fields from the body the guard read once (a second `await request.form()` is refused).
+    form = request.state.form
+    try:
+        cookie, token = deposits_login.log_in(request, form.get('name', ''),
+                                             form.get('password', ''))
+    except deposits_login.Refused as exc:
+        return _login_page(*exc.args)
+
+    if cookie == deposits_login.CODE_COOKIE:
+        return _with_cookie(request, _code_page(), cookie, token, deposits_login.CODE_S)
+
+    return _logged_in(request, token)
+
+
+@app.post('/login/code')
+async def login_code(request: fastapi.Request):
+    try:
+        token = deposits_login.enter_code(request, request.state.form.get('code', ''))
+    except deposits_login.Refused as exc:
+        return _code_page(*exc.args)
+
+    if token is None:
+        return _login_page('Please enter the password again.', 401)
+
+    return _logged_in(request, token)
+
+
+@app.get('/login/code')
+def code_page_again():
+    return _back('/login')
+
+
+@app.post('/logout')
+def logout(request: fastapi.Request):
+    deposits_login.log_out(request)
+
+    response = _back('/login')
+    response.delete_cookie(deposits_login.COOKIE)
+
+    return response
+
+
+def _migration_section():
+    """Control room, main login: button for an upload link, databases received."""
+    rows = ''.join(f'<tr><td class="mono">{_e(n)}</td><td class="mono">{b / 1e6:.1f} MB</td></tr>'
+                   for n, b in deposits_migration.files())
+    table = ''
+    if rows:
+        table = ('<div class="panel scroll" style="padding:8px 16px"><table>'
+                 f'<tr><th>File</th><th>Size</th></tr>{rows}</table></div>')
+
+    return ('<section id="migration"><div class="bar"><h2>Migration</h2>'
+            '<span class="dim">Someone sends you their database by a one-time link.</span>'
+            '<form method="post" action="/migration"><button class="ghost">Upload link</button>'
+            f'</form></div>{table}</section>')
 
 
 @app.get('/')
 def home():
     with deposits_orm.SessionFactory() as session:
-        live, deleted, newest, spotted, commanders, gone = _home_counts(session)
+        live, deleted, newest = _home_counts(session)
+        commanders, _, _ = _crew(session)
 
     size_mb = os.path.getsize(deposits_orm.DB_FILEPATH) / 1e6
     copies = _backups()
     lamp, release = _release_line()
     active = sum(1 for c in commanders if c.active)
-    now = _now()
 
     backup_rows = ''.join(f'<tr><td class="mono">{_e(n)}</td><td class="mono">{b / 1e6:.1f} MB'
                           f'</td></tr>' for n, b in copies)
@@ -469,10 +840,12 @@ def home():
     else:
         last = '<span class="bad">none yet</span>'
 
-    cards = ''.join(_commander_card(c, spotted, now) for c in commanders)
-    cards = cards or '<p class="dim">No commanders yet: add one above.</p>'
-    trial_options = ''.join(f'<option value="{d}">after {d} days</option>' for d in TRIAL_DAYS)
-    gone_text = f' · {gone} deleted' if gone else ''
+    backup_now = ''
+    if _admin.get() == '':
+        backup_now = ('<form method="post" action="/backup">'
+                      '<button class="ghost">Back up now</button></form>')
+
+    migration = _migration_section() if _admin.get() == '' else ''
     deposit_counts = (f'<span class="big" id="live">{live}</span>'
                       f'<span class="dim" id="deleted">{deleted} deleted</span>')
 
@@ -482,36 +855,119 @@ def home():
 <div class="cards" aria-label="Status">
 <div class="card stat"><span class="label">Deposits</span>
 {deposit_counts}</div>
+<div class="card stat"><span class="label">Commanders</span>
+<a class="big" href="/commanders">{active}</a>
+<span class="dim">active · {len(commanders) - active} disabled</span></div>
 <div class="card stat"><span class="label">Newest upload</span>{when}</div>
 <div class="card stat"><span class="label">Database</span>
 <span class="big">{size_mb:.1f}<small class="dim"> MB</small></span>
 <span class="dim">{len(copies)} backups kept</span></div>
 <div class="card stat"><span class="label">Last backup</span><span id="last-backup">{last}</span>
-<form method="post" action="/backup"><button class="ghost">Back up now</button></form></div>
+{backup_now}</div>
 </div>
-<section id="commanders"><div class="bar"><h2>Commanders</h2>
-<span class="dim">{active} active · {len(commanders) - active} disabled{gone_text}</span>
-<form method="post" action="/commanders" class="acts">
-<label for="new-name" class="dim">New commander</label>
-<input id="new-name" name="name" maxlength="{MAX_NAME}" placeholder="CMDR name" required>
-<label for="trial" class="dim">Team download</label>
-<select id="trial" name="trial"><option value="">now</option>
-{trial_options}<option value="open">when I allow it</option></select>
-<button class="primary">Add and show key</button></form></div>
-<div class="cards crew">{cards}</div>
-<p class="dim">Disable: key and uploads stop until Enable; their deposits stay in the team download.
-Delete: the key stops for good and the commander leaves this list; their deposits stay, with their
-name. Adding the name again brings them back with a new key. Trial: uploads count, the team download
-waits until the date or Allow download now; then RhinoSpotter downloads every deposit at its next
-EDMC start or upload. Role admin: kept for a later admin login; uploads and downloads are the same.
-</p>
-</section>
 <section id="backups"><div class="bar"><h2>Backups</h2>
 <span class="dim">The server backs up at start and every 24 h; 14 are kept.
 Undo a delete: restore one.</span></div>
 <div class="panel scroll" style="padding:8px 16px"><table><tr><th>File</th><th>Size</th></tr>
 {backup_rows}</table></div>
-</section>""", '/')
+</section>
+{migration}""", '/')
+
+
+def _role_filter(commanders, waiting, role):
+    """Links All / Admins / Users with their numbers; `role` ('', 'admin', 'user', 'waiting')
+    marked. Link not opened (`waiting`: commander ids) only when there are any."""
+    links = []
+    for value, label in (('', 'All'), ('admin', 'Admins'), ('user', 'Users')):
+        count = sum(1 for c in commanders if value in ('', c.role.name))
+        here = ' class="on" aria-current="page"' if value == role else ''
+        query = f'?role={value}' if value else ''
+        links.append(f'<a href="/commanders{query}"{here}>{label} {count}</a>')
+
+    if waiting or role == 'waiting':
+        here = ' class="on" aria-current="page"' if role == 'waiting' else ''
+        links.append(f'<a href="/commanders?role=waiting"{here}>Link not opened {len(waiting)}</a>')
+
+    return f'<div class="filter" aria-label="Show">{"".join(links)}</div>'
+
+
+def _invite_box(here_only, name='', error=''):
+    """The form for a new commander; `name` and `error` after a refused one."""
+    trial_options = ''.join(f'<option value="{d}">after {d} days</option>' for d in TRIAL_DAYS)
+    button = 'Add and show key' if here_only else 'Create one-time link'
+    if error:
+        error = f'<p class="bad">{_e(error)}</p>'
+
+    return f"""
+<form method="post" action="/commanders" class="box"><h2>Invite a commander</h2>{error}
+<label><b>CMDR name</b>
+<input id="new-name" name="name" maxlength="{MAX_NAME}" value="{_e(name)}" required></label>
+<fieldset class="choice"><legend>What may they do?</legend>
+<label><input type="radio" name="rights" value="full" checked><b>Full member</b>
+<span>Uploads their spots and receives the team's spots.</span></label>
+<label><input type="radio" name="rights" value="trial"><b>Trial: upload only</b>
+<span>Receives the team's spots later. <select name="trial" aria-label="Team's spots">
+{trial_options}<option value="open">when I allow it</option></select></span></label></fieldset>
+<button class="primary">{button}</button></form>"""
+
+
+def _crew_page(here_only, box, role=''):
+    """The commanders page with `box` on top of the list."""
+    with deposits_orm.SessionFactory() as session:
+        commanders, gone, spotted = _crew(session)
+        accounts = {a.id: a for a in session.scalars(sa.select(deposits_orm.Account))}
+        logins = {c.id: accounts.get(c.account_id) for c in commanders}
+        links = deposits_util.unopened_links(session)
+
+    active = sum(1 for c in commanders if c.active)
+    waiting = [c.id for c in commanders if c.active and c.id in links]
+    now = _now()
+
+    listed = [c for c in commanders
+              if role in ('', c.role.name) or (role == 'waiting' and c.id in waiting)]
+    cards = ''.join(_commander_card(c, spotted, now, logins.get(c.id), links.get(c.id), here_only)
+                    for c in listed)
+    if not cards:
+        none = {'admin': 'No admins yet: Make admin on a card.',
+                'waiting': 'Every link was opened.'}.get(role, 'None yet: invite one above.')
+        cards = f'<p class="dim">{none}</p>'
+    gone_text = f' · {gone} deleted' if gone else ''
+
+    return _page('Commanders', f"""{box}
+<p class="dim">{active} active · {len(commanders) - active} disabled{gone_text}</p>
+{_role_filter(commanders, waiting, role)}
+<div class="cards crew">{cards}</div>""", '/commanders')
+
+
+@app.get('/commanders')
+def commanders_page(request: fastapi.Request, role: str = ''):
+    role = role if role in ('admin', 'user', 'waiting') else ''
+    here_only = _here_only(request)
+
+    return _crew_page(here_only, _invite_box(here_only), role)
+
+
+def _hand_over(request, session, commander, note=''):
+    """Box with a new one-time link to the access key. With the admin page open on this PC only
+    (_here_only) nobody else could open one: the key itself. The caller commits."""
+    name = _e(commander.name)
+    another = '<p><a href="/commanders">Invite another</a></p></section>'
+
+    if _here_only(request):
+        deposits_util.drop_key_link(session, commander)
+        return f"""<section class="box hot"><h2>Access key of {name}</h2>{note}
+<p>Send it to them privately; it goes into RhinoSpotter's Settings, Access Key.</p>
+{_copy(commander.access_key)}{another}"""
+
+    token = deposits_util.make_key_link(session, commander, _now())
+    address, _ = _link(request, f'/key/{token}')
+    shows = 'their access key and the server URL' if TEAM_URL else 'their access key'
+
+    return f"""<section class="box hot"><h2>Link for {name}</h2>{note}
+<p>Send it to them. It opens a page with {shows}.</p>
+{_copy(address)}
+{_once(commander.name, f' If you open it, it is used up. Valid for {deposits_util.KEY_LINK_H} '
+       'hours, shown only now.')}{another}"""
 
 
 def _trial_until(trial):
@@ -529,35 +985,49 @@ def _trial_until(trial):
 
 
 @app.post('/commanders')
-def add_commander(name: str = fastapi.Form(''), trial: str = fastapi.Form('')):
+def add_commander(request: fastapi.Request, name: str = fastapi.Form(''),
+                  trial: str = fastapi.Form(''), rights: str = fastapi.Form('')):
+    here_only = _here_only(request)
     name = name.strip()
     if not _name_ok(name):
-        return _page('Commander not added',
-                     f'<p class="bad">Name: 1 to {MAX_NAME} characters, no control characters.</p>')
+        error = f'Name: 1 to {MAX_NAME} characters, no control characters.'
+        return _crew_page(here_only, _invite_box(here_only, name[:MAX_NAME], error))
 
-    until = _trial_until(trial)
+    # The form sends the trial's date with Full member, too.
+    if rights not in ('', 'full', 'trial') or (rights == 'trial' and not trial):
+        raise fastapi.HTTPException(400)
+
+    until = None if rights == 'full' else _trial_until(trial)
+    note = ''
+    if until:
+        note = (f'<p class="warn">Upload only for now; team download '
+                f'{deposits_util.trial_end(until)}.</p>')
 
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         try:
             commander = deposits_util.add_commander(session, name, trial_until=until)
         except ValueError:
-            return _page('Commander not added', f'<p class="bad">{_e(name)} exists already.</p>')
+            error = f'{name} exists already.'
+            return _crew_page(here_only, _invite_box(here_only, name, error))
 
+        box = _hand_over(request, session, commander, note)
         session.commit()
 
-    logger.info(f'admin: commander {name!r} added{", upload only for now" if until else ""}')
+    _log(f'commander {name!r} added{", upload only for now" if until else ""}')
 
-    trial_note = ''
-    if until:
-        trial_note = (f'<p class="warn">Upload only for now; team download '
-                      f'{deposits_util.trial_end(until)}.</p>')
+    return _crew_page(here_only, box)
 
-    return _page(f'{name} added', f"""
-<p>Access key, shown only now. Send it to {_e(name)} privately; it goes into RhinoSpotter's
-Settings, Access Key:</p>
-<p class="key"><code>{_e(commander.access_key)}</code></p>
-{trial_note}
-<p><a href="/#commanders">Back to the commanders</a></p>""")
+
+def _copy(text):
+    """`text` with a copy button."""
+    return (f'<p class="key"><code>{_e(text)}</code>'
+            f'<button type="button" class="primary copy">Copy</button></p>'
+            f'<script>{COPY_JS}</script>')
+
+
+def _once(who, more=''):
+    """Warning above a new one-time link: `who` is to open it, not the admin."""
+    return f'<p class="once">One-time link: only {_e(who)} should open it.{more}</p>'
 
 
 def _live_commander(session, commander_id):
@@ -573,18 +1043,138 @@ def _live_commander(session, commander_id):
 def set_active(commander_id: int, active: int = fastapi.Form(...)):
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         commander = _live_commander(session, commander_id)
+        _may_change(commander)
         commander.active = bool(active)
         session.commit()
 
-    logger.info(f'admin: commander {commander.name!r} {"enabled" if active else "disabled"}')
+    _log(f'commander {commander.name!r} {"enabled" if active else "disabled"}')
 
-    return _back()
+    return _back('/commanders')
+
+
+# POST: the key stays out of the browser history and of links from other sites.
+@app.post('/commanders/{commander_id}/key')
+def show_key(request: fastapi.Request, commander_id: int):
+    here_only = _here_only(request)
+    with deposits_orm.SessionFactory() as session:
+        commander = _live_commander(session, commander_id)
+        _may_change(commander)
+
+    name = _e(commander.name)
+    title, shown = f'New key for {commander.name}', ''
+    if here_only:
+        _log(f'access key of commander {commander.name!r} shown')
+        title = f'Key of {commander.name}'
+        shown = (f"<p>Send it to {name} privately; it goes into RhinoSpotter's Settings, "
+                 f'Access Key:</p>{_copy(commander.access_key)}')
+
+    return _page(title, f"""{shown}
+<p>Key lost, or seen by someone else? Make a new one.</p>
+<details class="del"><summary>New key...</summary>
+<form method="post" action="/commanders/{commander_id}/new-key">
+<input type="hidden" name="old" value="{commander.access_key[:8]}">
+<p class="warn">The key {name} has now stops working at once. They upload and receive nothing
+until the new one is in their RhinoSpotter.</p>
+<button class="danger">Replace the key</button></form></details>
+<p><a href="/commanders">Back to the commanders</a></p>""", '/commanders')
+
+
+# Same key: nobody has seen it yet.
+@app.post('/commanders/{commander_id}/link')
+def new_link(request: fastapi.Request, commander_id: int):
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        commander = _live_commander(session, commander_id)
+        _may_change(commander)
+
+        if not commander.active or commander.id not in deposits_util.unopened_links(session):
+            error = f'No new link: {commander.name} opened the last one, or is disabled.'
+            return _crew_page(_here_only(request), f'<p class="bad">{_e(error)}</p>')
+
+        note = '<p class="dim">The link from before no longer works.</p>'
+        box = _hand_over(request, session, commander, note)
+        session.commit()
+
+    _log(f'new one-time link to the access key of commander {commander.name!r}')
+
+    return _crew_page(_here_only(request), box)
+
+
+# `old`: start of the key to replace. A double click or a reload of the answer page changes nothing.
+@app.post('/commanders/{commander_id}/new-key')
+def new_key(request: fastapi.Request, commander_id: int, old: str = fastapi.Form(...)):
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        commander = _live_commander(session, commander_id)
+        _may_change(commander)
+
+        if commander.access_key[:8] != old:
+            return _page('No new key made', """
+<p>This key was replaced already. The commander's card has a button for another one.</p>
+<p><a href="/commanders">Back to the commanders</a></p>""", '/commanders')
+
+        deposits_util.new_key(session, commander)
+        box = _hand_over(request, session, commander, '<p>The old key no longer works.</p>')
+        session.commit()
+
+    here_only = _here_only(request)
+    how = 'shown' if here_only else 'with a one-time link'
+    _log(f'new access key for commander {commander.name!r}, {how}')
+
+    return _crew_page(here_only, box)
+
+
+def _key_link_ended():
+    return _html('Link not valid', (
+        '<main class="panel login"><h1>Link not valid</h1><p>It was opened already, is older '
+        f'than {deposits_util.KEY_LINK_H} hours, or there is a newer one. Ask for a new '
+        'link.</p></main>'), 404)
+
+
+@app.get('/key/{token}')
+def key_page(token: str):
+    with deposits_orm.SessionFactory() as session:
+        if deposits_util.key_link(session, token, _now())[0] is None:
+            return _key_link_ended()
+
+    return _html('Your access key', f"""
+<main class="panel login"><h1>Your access key</h1>
+<form method="post" action="/key/{urllib.parse.quote(token)}">
+<button class="primary">Show it, once</button></form></main><script>{OPEN_JS}</script>""")
+
+
+@app.post('/key/{token}')
+def use_key_link(request: fastapi.Request, token: str):
+    # A made-up link never waits for, or holds up, an upload (WRITE_LOCK).
+    with deposits_orm.SessionFactory() as session:
+        if deposits_util.key_link(session, token, _now())[0] is None:
+            return _key_link_ended()
+
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        row, commander = deposits_util.key_link(session, token, _now())
+        if row is None:
+            return _key_link_ended()
+
+        session.delete(row)
+        session.commit()
+
+    logger.info(f'access key of commander {commander.name!r} opened by its one-time link '
+                f'from {deposits_login.address(request)}')
+
+    server = f'<p>Server URL:</p>{_copy(TEAM_URL)}' if TEAM_URL else ''
+
+    return _html('Your access key', f"""
+<main class="panel login wide"><h1>Access key of {_e(commander.name)}</h1>
+<p class="warn">Shown only now: copy it into RhinoSpotter's Settings before you close this page.
+Do not pass it on.</p>
+{server}
+<p>Access Key:</p>
+{_copy(commander.access_key)}</main>""")
 
 
 @app.post('/commanders/{commander_id}/delete')
 def delete_commander(commander_id: int, confirm: str = fastapi.Form('')):
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         commander = _live_commander(session, commander_id)
+        _may_change(commander)
 
         if confirm.strip() != commander.name:
             message = f'Type the name {_e(commander.name)} exactly to delete.'
@@ -593,9 +1183,9 @@ def delete_commander(commander_id: int, confirm: str = fastapi.Form('')):
         deposits_util.delete_commander(session, commander, _now())
         session.commit()
 
-    logger.info(f'admin: commander {commander.name!r} deleted')
+    _log(f'commander {commander.name!r} deleted')
 
-    return _back()
+    return _back('/commanders')
 
 
 @app.post('/commanders/{commander_id}/trial')
@@ -605,12 +1195,12 @@ def end_trial(commander_id: int):
         commander.trial_until = None
         session.commit()
 
-    logger.info(f'admin: commander {commander.name!r} team download allowed')
+    _log(f'commander {commander.name!r} team download allowed')
 
-    return _back('/#commanders')
+    return _back('/commanders')
 
 
-@app.post('/commanders/{commander_id}/role')
+@app.post('/commanders/{commander_id}/role', dependencies=[fastapi.Depends(_main_login)])
 def set_role(commander_id: int, role: str = fastapi.Form(...)):
     if role not in deposits_orm.ROLES:
         raise fastapi.HTTPException(400)
@@ -618,18 +1208,439 @@ def set_role(commander_id: int, role: str = fastapi.Form(...)):
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         commander = _live_commander(session, commander_id)
         commander.role = deposits_util.lookup(session, deposits_orm.Role, role)
+
         session.commit()
 
-    logger.info(f'admin: commander {commander.name!r} role {role}')
+    _log(f'commander {commander.name!r} role {role}')
 
-    return _back()
+    return _back('/commanders')
 
 
-@app.post('/backup')
+def _here_only(request):
+    """Whether the admin page is open under an address of this PC: a link made there opens for
+    nobody else."""
+    return request.url.hostname in ('127.0.0.1', 'localhost', '::1')
+
+
+def _link(request, path):
+    """(whole address of `path` as this admin page is open, HTML warning when that address works
+    only on this PC)."""
+    here_only = ''
+    if _here_only(request):
+        here_only = ('<p class="warn">This address works only on this PC. For someone else: '
+                     'open the admin page at its own address and make the link there.</p>')
+
+    return f'{request.url.scheme}://{request.headers.get("host")}{path}', here_only
+
+
+
+# --- Accounts and the commander's own pages ------------------------------------------------
+def _note_box(request, text, bad=False):
+    """Message above a page's body from `?done=`/`?error=` (the words are fixed, not echoed)."""
+    return text
+
+
+def _account_rows(session):
+    """(account, its commanders, live deposits) for every account, the main login first."""
+    commanders = session.scalars(sa.select(deposits_orm.Commander)
+                                 .where(deposits_orm.Commander.deleted_time.is_(None))
+                                 .order_by(deposits_orm.Commander.name)).all()
+    spotted = dict(session.execute(
+        sa.select(deposits_orm.Deposit.commander_id, sa.func.count(deposits_orm.Deposit.id))
+        .where(deposits_orm.Deposit.deleted_time.is_(None))
+        .group_by(deposits_orm.Deposit.commander_id)).all())
+
+    names = {}
+    for commander in commanders:
+        names.setdefault(commander.account_id, []).append(commander)
+
+    accounts = session.scalars(sa.select(deposits_orm.Account)
+                               .order_by(deposits_orm.Account.id)).all()
+
+    return [(account, names.get(account.id, []), spotted) for account in accounts]
+
+
+def _account_state(account):
+    """What this account may do now, as a badge."""
+    if account.password_hash is None:
+        return '<span class="badge off">no password yet</span>'
+
+    if account.must_change_pw:
+        return '<span class="badge off">must set a password</span>'
+
+    if account.approved_time is None:
+        return '<span class="badge trial">waiting for approval</span>'
+
+    return '<span class="badge">ready</span>'
+
+
+@app.get('/accounts')
+def accounts_page(done: str = '', error: str = ''):
+    """Every login of this server: its names, its state, and the way to delete it."""
+    if _admin.get() == '':
+        return _not_allowed(_admin.get())
+
+    with deposits_orm.SessionFactory() as session:
+        rows = _account_rows(session)
+
+    cards = []
+    for account, names, spotted in rows:
+        main = account.id == deposits_orm.ACCOUNT_SYSTEM[0]
+        who = ', '.join(f'{_e(c.name)} <span class="dim">({_plural(spotted.get(c.id, 0), "spot")})'
+                        f'</span>' for c in names) or '<span class="dim">no name</span>'
+        delete = ''
+        if not main:
+            delete = (
+                f'<details class="del"><summary>Delete</summary>'
+                f'<form method="post" action="/accounts/{account.id}/delete">'
+                f'<p class="dim">This ends the login and every session of the account. '
+                f'The commander names stay, with their spots.</p>'
+                f'<input name="confirm" aria-label="Account name" '
+                f'placeholder="type {_e(account.name)}" required>'
+                f'<button class="danger">Delete the account</button></form></details>')
+
+        cards.append(
+            f'<div class="card"><div class="head"><b>{_e(account.name)}</b>'
+            f'{_account_state(account)}</div>'
+            f'<p class="dim">Names: {who}</p>'
+            f'<p class="dim">Created {_when(account.created_time) or "-"} · '
+            f'last login {_when(account.last_login) or "never"}</p>'
+            f'<p class="dim">{"Admin login: ADMIN_PASSWORD in .env on the server." if main else ""}'
+            f'{"Discord: linked" if account.discord_id else ""}'
+            f'{" · two-step: on" if account.totp_secret else ""}</p>'
+            f'{delete}</div>')
+
+    message = ''
+    if done == 'delete':
+        message = 'The account is deleted.'
+
+    return _page('Accounts', (
+        f'<p class="dim">One login per player, with one or more commander names. '
+        f'A new name is made on <a href="/commanders">Commanders</a>.</p>'
+        f'<div class="cards crew">{"".join(cards)}</div>'),
+        '/accounts', message=message or error)
+
+
+@app.post('/accounts/{account_id}/delete')
+def delete_account(account_id: int, confirm: str = fastapi.Form('')):
+    """Delete a login: its sessions end, the names stay (with their spots)."""
+    if _admin.get() == '':
+        return _not_allowed(_admin.get())
+
+    if account_id == deposits_orm.ACCOUNT_SYSTEM[0]:
+        return _not_allowed(_admin.get())
+
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        account = session.get(deposits_orm.Account, account_id)
+        if account is None:
+            raise fastapi.HTTPException(404)
+
+        if confirm.strip() != account.name:
+            return _page('Account not deleted', (
+                f'<p class="bad">Type the name {_e(account.name)} exactly to delete the '
+                f'account.</p><p><a class="button" href="/accounts">Back</a></p>'), '/accounts')
+
+        name = account.name
+        session.execute(sa.update(deposits_orm.Commander)
+                        .where(deposits_orm.Commander.account_id == account.id)
+                        .values(account_id=None))
+        session.execute(sa.delete(deposits_orm.Session)
+                        .where(deposits_orm.Session.account_id == account.id))
+        deposits_util.audit(session, 'account.delete', actor=_admin.get() or 'main',
+                            subject=name, account_id=account.id)
+        session.delete(account)
+        session.commit()
+
+    _log(f'account {name!r} deleted')
+
+    return _back('/accounts?done=delete')
+
+
+# --- the commander's own pages ------------------------------------------------------------
+def _mine(request):
+    """(account, commander) of this request's session, or (None, None) for the main login."""
+    account = deposits_login.account_of(request)
+    commander = deposits_login.commander_of(request)
+
+    return account, commander
+
+
+def _main_page(request):
+    """The main login's own page: the admin password is in .env, there is no profile."""
+    return _page('My profile', (
+        '<section class="box"><h2>The main login</h2>'
+        '<p>The admin password (ADMIN_PASSWORD) lives in .env on the server; this login has no '
+        'profile of its own.</p>'
+        '<p class="dim">Every account of the team is on <a href="/accounts">Accounts</a>.</p>'
+        '</section>'), '/me')
+
+
+@app.get('/me')
+def my_profile(request: fastapi.Request, done: str = '', error: str = ''):
+    """The account's own page: its names, the access key, the password, the ways on."""
+    account, commander = _mine(request)
+    if account is None or commander is None:
+        return _main_page(request)
+
+    with deposits_orm.SessionFactory() as session:
+        names = session.scalars(sa.select(deposits_orm.Commander)
+                                .where(deposits_orm.Commander.account_id == account.id,
+                                       deposits_orm.Commander.deleted_time.is_(None))
+                                .order_by(deposits_orm.Commander.name)).all()
+
+    rows = ''.join(
+        f'<tr><td class="mono">{_e(c.name)}</td>'
+        f'<td class="dim">{_e(c.role.name)}{" · main name" if c.is_main else ""}</td>'
+        f'<td><form method="post" action="/me/key/show" class="inline">'
+        f'<input type="hidden" name="csrf" value="{_e(deposits_login.csrf_of(request))}">'
+        f'<input type="hidden" name="commander" value="{_e(c.name)}">'
+        f'<button class="ghost">Show the key</button></form></td></tr>'
+        for c in names)
+
+    rename = ''.join(
+        f'<option value="{_e(c.name)}">{_e(c.name)}</option>' for c in names)
+
+    message = {'first': 'Your own password is set.',
+               'rename': 'The name is changed: the key and the spots stay.',
+               'key': 'A new access key is made: the old one stops working at once.'}.get(done, '')
+    if error:
+        message = error
+
+    return _page('My profile', (
+        f'<section class="box"><h2>Your names</h2>'
+        f'<table><tbody>{rows}</tbody></table>'
+        f'<p class="dim">The access key goes into EDMC, in the RhinoSpotter settings.</p></section>'
+        f'<section class="box"><h2>Password and key</h2>'
+        f'<p class="dim">Password set: {"yes" if account.password_hash else "no"}. '
+        f'<a href="/me/password">Change the password</a></p>'
+        f'<form method="post" action="/me/rename"><h2>Rename a name</h2>'
+        f'<input type="hidden" name="csrf" value="{_e(deposits_login.csrf_of(request))}">'
+        f'<label><b>Name</b><select name="from" aria-label="Name to rename">{rename}</select>'
+        f'</label><label><b>New name</b>'
+        f'<input name="to" maxlength="{MAX_NAME}" required></label>'
+        f'<button class="primary">Rename</button></form></section>'),
+        '/me', admin=False, message=message)
+
+
+@app.post('/me/key/show')
+def my_key_show(request: fastapi.Request, commander: str = fastapi.Form('')):
+    """The whole access key of one of the account's own names (counted in the audit log)."""
+    account, mine = _mine(request)
+    if account is None or not deposits_login.csrf_ok(request, request.state.form.get('csrf', '')):
+        return _back('/login')
+
+    with deposits_orm.SessionFactory() as session:
+        row = session.scalar(sa.select(deposits_orm.Commander)
+                             .where(deposits_orm.Commander.name == commander.strip(),
+                                    deposits_orm.Commander.account_id == account.id,
+                                    deposits_orm.Commander.deleted_time.is_(None)))
+        if row is None:
+            return _page('My profile', '<p class="bad">That is not one of your names.</p>',
+                         '/me', admin=False)
+
+        key = row.access_key
+        deposits_util.audit(session, 'key.show', account_id=account.id, actor=account.name,
+                            subject=row.name, commander_id=row.id,
+                            client=deposits_login.address(request))
+        session.commit()
+
+    return _page('My profile', (
+        f'<section class="box"><h2>Access key of {_e(commander.strip())}</h2>'
+        f'<p class="mono clip">{_e(key)}</p>'
+        f'<p class="dim">This is in the audit log now.</p>'
+        f'<p><a class="button" href="/me">Back</a></p></section>'), '/me', admin=False)
+
+
+@app.get('/me/password')
+def my_password(request: fastapi.Request, error: str = ''):
+    """Set a new password; without one set yet (or with must_change_pw) no old one is asked."""
+    account, commander = _mine(request)
+    if account is None or commander is None:
+        return _main_page(request)
+
+    first = account.must_change_pw or not account.password_hash
+    old = '' if first else (
+        '<label><b>Current password</b>'
+        '<input name="old" type="password" autocomplete="current-password" required></label>')
+    title = 'Set your password' if first else 'Change the password'
+    why = ('<p class="warn">Set your own password before you go on.</p>' if first else '')
+
+    return _page(title, (
+        f'<section class="box">{why}<p class="bad">{_e(error)}</p>'
+        f'<form method="post" action="/me/password">'
+        f'<input type="hidden" name="csrf" value="{_e(deposits_login.csrf_of(request))}">{old}'
+        f'<label><b>New password</b><input name="new" type="password" '
+        f'autocomplete="new-password" minlength="{deposits_auth.MIN_PASSWORD}" required></label>'
+        f'<label><b>New password again</b><input name="again" type="password" '
+        f'autocomplete="new-password" required></label>'
+        f'<p class="dim">At least {deposits_auth.MIN_PASSWORD} characters.</p>'
+        f'<button class="primary">Save</button></form></section>'), '/me/password', admin=False)
+
+
+@app.post('/me/password')
+def my_password_save(request: fastapi.Request):
+    """Store the new password; every other session of the account ends."""
+    account, commander = _mine(request)
+    if account is None or commander is None:
+        return _back('/login')
+
+    form = request.state.form
+    if not deposits_login.csrf_ok(request, form.get('csrf', '')):
+        return _page('Change the password', '<p class="bad">Refused: the form is stale or not '
+                     'from this session. Reload the page.</p>', '/me/password', admin=False)
+
+    first = account.must_change_pw or not account.password_hash
+    old = form.get('old', '')
+    new = form.get('new', '')
+    again = form.get('again', '')
+
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        row = session.get(deposits_orm.Account, account.id)
+
+        if not first and not (row.password_hash
+                              and deposits_auth.verify_password(row.password_hash, old)):
+            return _page('Change the password', '<p class="bad">That password is not right.</p>',
+                         '/me/password', admin=False)
+
+        problem = deposits_auth.password_problem(new, admin=False)
+        if problem:
+            return _page('Change the password', f'<p class="bad">{_e(problem)}</p>',
+                         '/me/password', admin=False)
+
+        if new != again:
+            return _page('Change the password', '<p class="bad">The two passwords are not the '
+                         'same.</p>', '/me/password', admin=False)
+
+        row.password_hash = deposits_auth.hash_password(new)
+        row.must_change_pw = False
+        if row.approved_time is None:
+            row.approved_time = _now()
+
+        deposits_util.audit(session, 'password.change', account_id=row.id, actor=row.name,
+                            subject=row.name, client=deposits_login.address(request))
+        session.commit()
+
+    deposits_login.end_other_sessions(request, account.id)
+    _log(f'password changed for {account.name!r}')
+
+    return _back('/me?done=first' if first else '/me/password?done=1')
+
+
+@app.post('/me/rename')
+def my_rename(request: fastapi.Request):
+    """Rename one of the account's own names: key, spots and sharing stay."""
+    account, commander = _mine(request)
+    if account is None or commander is None:
+        return _back('/login')
+
+    form = request.state.form
+    if not deposits_login.csrf_ok(request, form.get('csrf', '')):
+        return _page('My profile', '<p class="bad">Refused: the form is stale or not from this '
+                     'session. Reload the page.</p>', '/me', admin=False)
+
+    old = form.get('from', '').strip()
+    new = form.get('to', '').strip()
+
+    if not _name_ok(new):
+        return _page('My profile', '<p class="bad">That commander name cannot be used.</p>',
+                     '/me', admin=False)
+
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        row = session.scalar(sa.select(deposits_orm.Commander)
+                             .where(deposits_orm.Commander.name == old,
+                                    deposits_orm.Commander.account_id == account.id,
+                                    deposits_orm.Commander.deleted_time.is_(None)))
+        if row is None:
+            return _page('My profile', '<p class="bad">That is not one of your names.</p>',
+                         '/me', admin=False)
+
+        taken = session.scalar(sa.select(deposits_orm.Commander)
+                               .where(deposits_orm.Commander.name == new))
+        if taken is not None:
+            return _page('My profile', '<p class="bad">That commander name cannot be used.</p>',
+                         '/me', admin=False)
+
+        row.name = new
+        deposits_util.audit(session, 'commander.rename', account_id=account.id,
+                            actor=account.name, subject=new, commander_id=row.id,
+                            detail={'from': old, 'to': new},
+                            client=deposits_login.address(request))
+        session.commit()
+
+    _log(f'{account.name!r} renamed {old!r} to {new!r}')
+
+    return _back('/me?done=rename')
+
+# Main login only: each copy pushes the oldest of 14 out, 14 clicks would end every undo.
+@app.post('/backup', dependencies=[fastapi.Depends(_main_login)])
 def backup_now():
-    logger.info(f'admin: backup {os.path.basename(deposits_util.backup())}')
+    _log(f'backup {os.path.basename(deposits_util.backup())}')
 
     return _back()
+
+
+@app.post('/migration', dependencies=[fastapi.Depends(_main_login)])
+def make_upload_link(request: fastapi.Request):
+    token = deposits_migration.make_link()
+    _log('one-time link for a database upload made')
+    address, here_only = _link(request, f'/migrate/{token}')
+
+    return _page('Upload link', f"""
+{_once('the person who sends the database')}
+<p>Shown only now. Send it privately; it works once, for {deposits_migration.LINK_H} hours.</p>
+{_copy(address)}
+{here_only}
+<p><a href="/#migration">Back</a></p>""")
+
+
+def _upload_page(token, message='', status=200):
+    """Page behind an upload link. 404 when not valid."""
+    if not deposits_migration.is_open(token):
+        return _html('Link not valid', (
+            '<main class="panel login"><h1>Link not valid</h1><p>It was used already, is older '
+            f'than {deposits_migration.LINK_H} hours, or there is a newer one. Ask for a new '
+            'link.</p></main>'), 404)
+
+    return _html('Send the database', f"""
+<main class="panel login wide"><h1>Send the team database</h1>
+<p>Stop your team server first. Then choose its file <code>ed_deposits.db</code>.</p>
+<p class="bad">{_e(message)}</p>
+<form method="post" enctype="multipart/form-data" action="/migrate/{urllib.parse.quote(token)}">
+<input name="file" type="file" aria-label="Database file" required>
+<button class="primary">Send</button></form></main>""", status)
+
+
+@app.get('/migrate/{token}')
+def upload_page(token: str):
+    return _upload_page(token)
+
+
+@app.post('/migrate/{token}')
+def upload(request: fastapi.Request, token: str, file: fastapi.UploadFile | None = None):
+    if file is None or not deposits_migration.is_open(token):
+        return _upload_page(token, 'Choose the file first.', 400)
+
+    visitor = deposits_login.address(request)
+    try:
+        received = deposits_migration.receive(token, file.file)
+    except ValueError as exc:
+        logger.warning(f'migration: file from {visitor} refused: {exc}')
+        return _upload_page(token, 'This is not a team server database, or it is damaged. '
+                                   'Choose ed_deposits.db.', 400)
+    except OSError as exc:
+        logger.error(f'migration: file from {visitor} not stored: {exc.strerror}')
+        return _upload_page(token, 'The server could not store the file. Tell its admin.', 500)
+
+    if received is None:
+        return _upload_page(token)
+
+    name, commanders, deposits = received
+    logger.info(f'migration: {name} received from {visitor}: {commanders} commanders, '
+                f'{deposits} deposits')
+
+    return _html('Received', (
+        f'<main class="panel login"><h1>Received, thank you</h1><p>'
+        f'{_plural(commanders, "commander")}, {_plural(deposits, "deposit")}.</p></main>'))
 
 
 def _delete(session, deposits):
@@ -643,8 +1654,34 @@ def _delete(session, deposits):
         rev += 1
 
 
-def _deposit_row(d, back):
-    """One table row of the Deposits page; a Delete form unless already deleted."""
+def _medal(rigs):
+    """Medal name of a rig count, '' under 4 or unknown."""
+    return MEDALS.get(min(rigs or 0, max(MEDALS)), '')
+
+
+def _best_rigs(session):
+    """{(system id, body id, location): most rigs of a deposit not depleted and not deleted}. From
+    the whole db: a filter or LIST_MAX does not change a medal."""
+    Deposit = deposits_orm.Deposit
+    place = (Deposit.system_id, Deposit.body_id, Deposit.location)
+    statement = (sa.select(*place, sa.func.max(Deposit.rigs))
+                 .where(Deposit.deleted_time.is_(None), Deposit.depleted.is_not(True))
+                 .group_by(*place))
+
+    return {(system, body, location): rigs or 0
+            for system, body, location, rigs in session.execute(statement)}
+
+
+def _rigs(rigs):
+    """The rig count, in a medal from 4 on."""
+    medal = _medal(rigs)
+
+    return f'<span class="medal {medal}" title="{rigs} rigs">{rigs}</span>' if medal else _e(rigs)
+
+
+def _deposit_row(d, back, place):
+    """One table row of the Deposits page; a Delete form unless already deleted. `place`: most
+    rigs at its location (_best_rigs)."""
     if d.deleted_time:
         action = f'deleted {_e(_when(d.deleted_time))}'
     else:
@@ -652,18 +1689,35 @@ def _deposit_row(d, back):
                   f'<input type="hidden" name="back" value="{_e(back)}">'
                   f'<button class="danger">Delete</button></form>')
 
-    depleted = '<span class=warn>depleted</span>' if d.depleted else ''
+    depleted = ''
+    if d.depleted:
+        since = f'{d.depleted_time:%Y-%m-%d}' if d.depleted_time else 'yes'
+        depleted = f'<span class=warn>{since}</span>'
     spotter = d.commander.name if d.commander else ''
+    where = ''
+    if d.latitude is not None and d.longitude is not None:
+        where = f'{d.latitude:.4f}, {d.longitude:.4f}'
 
     return (f'<tr{" class=dim" if d.deleted_time else ""}>'
             f'<td>{_e(d.body.name)}</td><td>{_e(d.material.name)}</td>'
-            f'<td class="mono">{_e(d.location)}</td><td>{_e(spotter)}</td>'
+            f'<td class="mono"><b class="{_medal(place)}">{_e(d.location)}</b></td>'
+            f'<td class="mono">{_e(d.rigs) if d.depleted or d.deleted_time else _rigs(d.rigs)}</td>'
+            f'<td class="mono">{where}</td><td>{_e(spotter)}</td>'
             f'<td class="mono">{_e(_when(d.uploaded_time))}</td><td>{depleted}</td>'
             f'<td>{action}</td></tr>')
 
 
-def _system_block(name, deposits, back, open_all):
-    """A folded system on the Deposits page: count, first 4 materials, table of its deposits."""
+# Widths in px, the same in every system's table: body (34 characters), material, location, rigs,
+# lat/lon, spotter (20 characters), uploaded, depleted; the last column takes the rest. Longer
+# names wrap.
+SPOT_COLUMNS = '<colgroup>' + ''.join(
+    f'<col style="width:{width}px">' for width in (228, 140, 38, 42, 158, 170, 165, 82)
+) + '<col></colgroup>'
+
+
+def _system_block(name, deposits, back, open_all, best, hidden):
+    """A folded system on the Deposits page: medal of its best spot (`best`: _best_rigs),
+    count, first 4 materials, table of its deposits. `hidden`: ids of blacklisted systems."""
     deposits.sort(key=lambda d: (d.body.name, d.location or 0, d.material.name))
 
     gone = sum(1 for d in deposits if d.deleted_time)
@@ -676,18 +1730,29 @@ def _system_block(name, deposits, back, open_all):
     if len(materials) > 4:
         summary += ' · ...'
 
-    header = ('<tr><th>Body</th><th>Material</th><th>Loc</th><th>Spotted by</th>'
-              '<th>Uploaded</th><th></th><th></th></tr>')
-    rows = ''.join(_deposit_row(d, back) for d in deposits)
+    header = (SPOT_COLUMNS +
+              '<tr><th>Body</th><th>Material</th><th>Loc</th><th>Rigs</th><th>Lat, Lon</th>'
+              '<th>Spotted by</th>'
+              '<th>Uploaded</th><th>Depleted</th><th></th></tr>')
+    rows = ''.join(_deposit_row(d, back, best.get((d.system_id, d.body_id, d.location), 0))
+                   for d in deposits)
 
-    return (f'<details class="sys"{" open" if open_all else ""}><summary><b>{_e(name)}</b>'
-            f'<span class="mono dim">{summary}</span></summary>'
-            f'<div class="scroll"><table>{header}{rows}</table></div></details>')
+    ids = {d.system_id for d in deposits}
+    most = max((rigs for place, rigs in best.items() if place[0] in ids), default=0)
+    medal = _rigs(most) if _medal(most) else ''
+    badge = '<span class="badge off">BLACKLISTED</span>' if ids & hidden else ''
+
+    return (f'<details class="sys"{" open" if open_all else ""}>'
+            f'<summary><b>{_e(name)}</b>{medal}'
+            f'<span class="mono dim">{summary}</span>{badge}</summary>'
+            f'<div class="scroll"><table class="spots">{header}{rows}</table></div></details>')
 
 
-def _find_statement(q, commander):
-    """Deposits matching `q` (system, body or material name) and spotter `commander`,
-    newest upload first, at most LIST_MAX."""
+def _find_statement(q, commander, state, since, medal):
+    """Deposits matching `q` (system, body or material name), spotter `commander` and `state`
+    ('active', 'depleted': without deleted ones; 'deleted'; '': all), from the day `since` on (date
+    or None: of the Depleted mark, the delete, else the upload), newest upload first,
+    at most LIST_MAX. `medal`: a name of MEDALS, or ''."""
     Deposit = deposits_orm.Deposit
 
     statement = (sa.select(Deposit)
@@ -705,29 +1770,66 @@ def _find_statement(q, commander):
     if commander:
         statement = statement.where(deposits_orm.Commander.name == commander)
 
+    day = Deposit.uploaded_time
+    if state == 'active':
+        statement = statement.where(Deposit.deleted_time.is_(None), Deposit.depleted.is_not(True))
+    elif state == 'depleted':
+        statement = statement.where(Deposit.deleted_time.is_(None), Deposit.depleted.is_(True))
+        day = sa.func.coalesce(Deposit.depleted_time, Deposit.marked_time)
+    elif state == 'deleted':
+        statement = statement.where(Deposit.deleted_time.is_not(None))
+        day = Deposit.deleted_time
+
+    if medal == MEDALS[max(MEDALS)]:
+        statement = statement.where(Deposit.rigs >= max(MEDALS))
+    elif medal:
+        rigs = next(count for count, name in MEDALS.items() if name == medal)
+        statement = statement.where(Deposit.rigs == rigs)
+
+    if since:
+        statement = statement.where(day >= datetime.datetime.combine(since, datetime.time()))
+
     relations = (Deposit.system, Deposit.body, Deposit.material, Deposit.commander)
     load = [sqlalchemy.orm.selectinload(r) for r in relations]
 
     return statement.options(*load).order_by(Deposit.uploaded_time.desc()).limit(LIST_MAX)
 
 
+def _options(chosen, choices):
+    """<option>s of (value, label), `chosen` selected."""
+    return ''.join(f'<option value="{value}"{" selected" if value == chosen else ""}>'
+                   f'{label}</option>' for value, label in choices)
+
+
 @app.get('/deposits')
-def find(q: str = '', commander: str = ''):
+def find(q: str = '', commander: str = '', state: str = '', since: str = '',
+         medal: str = ''):
+    state = state if state in ('active', 'depleted', 'deleted') else ''
+    medal = medal if medal in MEDALS.values() else ''
+    try:
+        since = datetime.date.fromisoformat(since)
+    except ValueError:
+        since = None
+
     with deposits_orm.SessionFactory() as session:
-        rows = session.scalars(_find_statement(q, commander)).all()
+        rows = session.scalars(_find_statement(q, commander, state, since, medal)).all()
+        best = _best_rigs(session)
+        hidden = deposits_util.blacklisted_systems(session)
 
         owner = None
         if commander:
             owner = deposits_util.lookup(session, deposits_orm.Commander, commander)
 
-    back = '/deposits?' + urllib.parse.urlencode({'q': q, 'commander': commander})
+    back = '/deposits?' + urllib.parse.urlencode({'q': q, 'commander': commander,
+                                                  'state': state, 'since': since or '',
+                                                  'medal': medal})
 
     systems = {}
     for d in rows:
         systems.setdefault(d.system.name if d.system else '(no system)', []).append(d)
 
-    open_all = bool(q or commander)
-    lines = ''.join(_system_block(name, systems[name], back, open_all)
+    open_all = bool(q or commander or since or medal or state in ('depleted', 'deleted'))
+    lines = ''.join(_system_block(name, systems[name], back, open_all, best, hidden)
                     for name in sorted(systems, key=str.lower))
     lines = lines or '<p class="dim" style="padding:12px 16px">Nothing found.</p>'
 
@@ -735,19 +1837,29 @@ def find(q: str = '', commander: str = ''):
     if len(rows) == LIST_MAX:
         capped = f'<p class="bad">Only the newest {LIST_MAX} shown: narrow the search.</p>'
 
+    # Deletes every deposit of theirs: not offered beside a filtered list.
     bulk = ''
-    if owner is not None:
+    if owner is not None and not (state or since or medal):
         bulk = _confirm(f'/commanders/{owner.id}/delete-deposits',
                         f'Delete every deposit {_e(owner.name)} spotted...',
                         owner.name, 'Delete all')
 
     counts = f'{_plural(len(systems), "system")}, {_plural(len(rows), "deposit")}'
+    states = _options(state, (('', 'All'), ('active', 'Active'), ('depleted', 'Depleted'),
+                              ('deleted', 'Deleted')))
+    medals = _options(medal, (('', 'Any rigs'), ('gold', 'Gold (6+ rigs)'),
+                              ('silver', 'Silver (5 rigs)'), ('bronze', 'Bronze (4 rigs)')))
 
     return _page('Deposits', f"""
 <form method="get" action="/deposits" class="acts">
 <label for="q" class="dim">System, body or material</label>
 <input id="q" name="q" value="{_e(q)}"><label for="by" class="dim">Spotted by</label>
-<input id="by" name="commander" value="{_e(commander)}"><button class="primary">Find</button></form>
+<input id="by" name="commander" value="{_e(commander)}">
+<select name="state" aria-label="State">{states}</select>
+<select name="medal" aria-label="Medal">{medals}</select>
+<label for="since" class="dim" title="Upload day; with Depleted or Deleted: that day">From</label>
+<input id="since" name="since" type="date" value="{since or ''}">
+<button class="primary">Find</button></form>
 <p class="dim">{counts}. Click a system to open it; a search opens them all.
 A deleted deposit leaves the team download and a resend does not bring it back; teammates who have
 it keep it. Undo: restore a backup.</p>{capped}{bulk}<div class="panel">{lines}</div>""",
@@ -764,7 +1876,7 @@ def delete_one(deposit_id: int, back: str = fastapi.Form('/deposits')):
         if deposit.deleted_time is None:
             _delete(session, [deposit])
             session.commit()
-            logger.info(f'admin: deposit {deposit_id} deleted')
+            _log(f'deposit {deposit_id} deleted')
 
     return _back(back if back.startswith('/deposits') else '/deposits')
 
@@ -790,6 +1902,125 @@ def delete_all(commander_id: int, confirm: str = fastapi.Form('')):
         _delete(session, rows)
         session.commit()
 
-    logger.info(f'admin: {len(rows)} deposits of {commander.name!r} deleted')
+    _log(f'{len(rows)} deposits of {commander.name!r} deleted')
 
     return _back('/deposits?' + urllib.parse.urlencode({'commander': commander.name}))
+
+
+def _blacklist_row(session, entry):
+    """One table row of the Blacklist page: what the entry hides, and its Remove form."""
+    Deposit, System = deposits_orm.Deposit, deposits_orm.System
+    systems = deposits_util.blacklisted_systems(session, entry.id)
+
+    statement = sa.select(System.name).where(System.id.in_(systems)).order_by(System.id)
+    known = session.scalars(statement).first()
+
+    statement = (sa.select(sa.func.count(Deposit.id))
+                 .where(Deposit.system_id.in_(systems), Deposit.deleted_time.is_(None)))
+    count = session.scalar(statement)
+
+    name = _e(entry.name) if entry.name else f'<span class="dim">{_e(known)}</span>'
+    spots = '<span class="dim">none yet</span>'
+    if count:
+        link = '/deposits?' + urllib.parse.urlencode({'q': known})
+        spots = f'<a href="{_e(link)}">{_plural(count, "deposit")}</a>'
+
+    return (f'<tr><td>{name}</td><td class="mono">{_e(entry.address)}</td><td>{spots}</td>'
+            f'<td class="mono">{_e(_when(entry.added_time))}</td>'
+            f'<td><details class="del"><summary>Remove...</summary>'
+            f'<form method="post" action="/blacklist/{entry.id}/remove">'
+            f'<p>Every player gets its deposits ({count}) with their next download.</p>'
+            f'<button class="danger">Remove and share</button></form></details></td></tr>')
+
+
+def _blacklist_page(name='', address='', error=''):
+    """The list and the form on top of it, filled with `name` and `address` after an `error`."""
+    Blacklist = deposits_orm.Blacklist
+    statement = sa.select(Blacklist).order_by(sa.func.lower(Blacklist.name), Blacklist.address)
+
+    with deposits_orm.SessionFactory() as session:
+        rows = ''.join(_blacklist_row(session, entry) for entry in session.scalars(statement))
+
+    table = '<p class="dim" style="padding:12px 16px">No system on the list.</p>'
+    if rows:
+        table = ('<div class="scroll" style="padding:8px 16px"><table><tr><th>System</th>'
+                 '<th>System address</th><th>Hidden</th><th>Added</th><th></th></tr>'
+                 f'{rows}</table></div>')
+    problem = f'<p class="bad">{_e(error)}</p>' if error else ''
+
+    return _page('Blacklist', f"""
+<form method="post" action="/blacklist" class="acts">
+<label for="name" class="dim">System name</label>
+<input id="name" name="name" maxlength="{MAX_NAME}" value="{_e(name)}">
+<label for="address" class="dim">and/or system address</label>
+<input id="address" name="address" inputmode="numeric" maxlength="19" value="{_e(address)}">
+<button class="primary">Add</button></form>{problem}
+<p class="dim">No player gets deposits in these systems; uploads are kept, for admins only. Who
+already downloaded one keeps it.</p><div class="panel">{table}</div>""", '/blacklist')
+
+
+@app.get('/blacklist')
+def blacklist():
+    return _blacklist_page()
+
+
+@app.post('/blacklist')
+def blacklist_add(name: str = fastapi.Form(''), address: str = fastapi.Form('')):
+    name, address = name.strip(), address.strip()
+    Blacklist = deposits_orm.Blacklist
+
+    if not name and not address:
+        return _blacklist_page(error='Enter a system name, a system address, or both.')
+
+    if name and not _name_ok(name):
+        error = f'System name: 1 to {MAX_NAME} characters, no control characters.'
+        return _blacklist_page(name[:MAX_NAME], address, error)
+
+    digits = address.isascii() and address.isdigit()
+    if address and not (digits and len(address) <= 19 and int(address) <= MAX_ADDRESS):
+        return _blacklist_page(name, address, 'System address: the number from the journal.')
+
+    number = int(address) if address else None
+    statement = sa.select(Blacklist.id).where(
+        sa.func.lower(Blacklist.name).is_not_distinct_from(sa.func.lower(name or None)),
+        Blacklist.address.is_not_distinct_from(number))
+
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        if session.scalars(statement).first() is not None:
+            return _blacklist_page(name, address, 'Already on the list.')
+
+        session.add(Blacklist(name=name or None, address=number, added_time=_now()))
+        session.commit()
+
+    _log(f'blacklist: {name!r}, address {number} added')
+
+    return _back('/blacklist')
+
+
+@app.post('/blacklist/{entry_id}/remove')
+def blacklist_remove(entry_id: int):
+    """Off the list; deposits no other entry hides get a new rev each: the team downloads them."""
+    Deposit = deposits_orm.Deposit
+
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        entry = session.get(deposits_orm.Blacklist, entry_id)
+        if entry is None:
+            return _back('/blacklist')
+
+        before = deposits_util.blacklisted_systems(session)
+        session.delete(entry)
+        session.flush()
+        shared = before - deposits_util.blacklisted_systems(session)
+
+        # Deleted ones first, as dedupe: the plugin's bookmark follows the last one it gets.
+        statement = (sa.select(Deposit).where(Deposit.system_id.in_(shared))
+                     .order_by(Deposit.deleted_time.is_(None), Deposit.id))
+        rows = session.scalars(statement).all()
+        for rev, deposit in enumerate(rows, deposits_util.next_rev(session)):
+            deposit.rev = rev
+        session.commit()
+
+    _log(f'blacklist: {entry.name!r}, address {entry.address} removed, '
+         f'{len(rows)} deposits shared again')
+
+    return _back('/blacklist')

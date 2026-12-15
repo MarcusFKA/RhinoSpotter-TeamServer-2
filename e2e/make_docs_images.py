@@ -25,6 +25,7 @@ REPO = os.path.dirname(HERE)
 OUT = e2eout.fresh(__file__)
 VPY = os.path.join(REPO, ".venv", "Scripts", "python.exe")
 EDGE = shutil.which("msedge") or r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+EDGE_TRIES = 4
 PASSWORD = "docs-images-Password-1"
 COMMANDERS = [("CMDR Kessa Voight", ""), ("CMDR Brann Okafor", ""), ("CMDR Lio Mareno", ""),
               ("CMDR Tamsin Rook", ""), ("CMDR Wren Halvard", "14")]       # (name, trial days)
@@ -57,11 +58,28 @@ def call(url, body=None, form=None, auth=False):
         return answer.read().decode()
 
 
+EDGE_FLAGS = ("--headless", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--no-default-browser-check",
+              "--disable-extensions", "--disable-background-networking", "--disable-sync")
+
+
 def edge_png(html_path, png, height):
-    """Render `html_path` with headless Edge to `png`, 1440 x `height` px. Returns the png's bytes, 0 when not made."""
-    subprocess.run([EDGE, "--headless=new", "--disable-gpu", "--hide-scrollbars", f"--window-size=1440,{height}",
-                    f"--screenshot={png}", pathlib.Path(html_path).as_uri()], capture_output=True, timeout=60)
-    return os.path.getsize(png) if os.path.exists(png) else 0
+    """Render `html_path` with headless Edge to `png`, 1440 x `height` px. Returns the png's bytes, 0 when not made.
+
+    Edge 140+ writes no screenshot (and says nothing) for the first few starts after a new `--user-data-dir`
+    was made: it is busy setting the profile up. A render that made no png is therefore retried, up to
+    `EDGE_TRIES` times, 2 s apart. Plain `--headless`, and a profile of its own: a running Edge refuses the
+    user's default one."""
+    if os.path.exists(png):
+        os.remove(png)
+    profile = os.path.join(OUT, "edge-profile")
+    for attempt in range(EDGE_TRIES):
+        subprocess.run([EDGE, *EDGE_FLAGS, f"--user-data-dir={profile}", f"--window-size=1440,{height}",
+                        f"--screenshot={png}", pathlib.Path(html_path).as_uri()], capture_output=True, timeout=120)
+        if os.path.exists(png):
+            return os.path.getsize(png)
+        if attempt + 1 < EDGE_TRIES:
+            time.sleep(2)
+    return 0
 
 
 def render(admin, path, name, opened=0, height=1000):

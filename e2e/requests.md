@@ -15,7 +15,7 @@ Output: `e2e/out/requests_e2e/report.txt`, one line per request with the answer.
   same-origin) refused.
 - Upload: new deposits not counted new; a resend counted new or changed (rev raised for nothing);
   no upload token in the first answer; the token not accepted afterwards.
-- A teammate within 100 m: a second row; the spotter's position, rigs or density changed by the
+- A teammate within 120 m: a second row; the spotter's position, rigs or density changed by the
   teammate; the teammate's amount not taken.
 - Depleted: a teammate's mark not stored; a later upload without the mark clears it;
   `mined_again_at` newer than the mark does not clear it, an older one does.

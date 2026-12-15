@@ -1,6 +1,6 @@
 # Migration guide
 
-How to bring a running team server to the newest release (1.6.0) without
+How to bring a running team server to the newest release (2.0.23) without
 losing deposits, commanders or keys. Pick the section for the version you run
 now; each one is complete on its own.
 
@@ -33,11 +33,22 @@ older one. There is no need to stop at 1.3.0 or 1.4.0 on the way.
 
 | Release | Database change | Done by |
 |---|---|---|
+| 2.0.23 | none (`db_version` stays `2.0.11`) | - |
+| 2.0.11 | `account.totp_secret`, `account.totp_last`, `account.recovery_codes` | `upgrade` |
+| 2.0.10 | `blacklist` table | `upgrade` |
+| 2.0.9 | `account.discord_id` | `upgrade` |
+| 2.0.8 | `group_webhook.where_text` | `upgrade` |
+| 2.0.7 | `commander.sharing_default`, `deposit.sharing` (new rows private) | `upgrade` |
+| 2.0.6 | tables `account`, `group_member`; `commander.account_id`, `commander.is_main`, `deposit.account_id`, `deposit.deleted_by_id` | `upgrade` |
+| 2.0.1 | none | - |
+| 2.0.0 | tables `admin_login`, `admin_session`; `db_version` = `2.0.0` | `upgrade` |
 | 1.0.0 | `deposit.planet_radius`, `rev`, `system_address`, `mined_again_time`; duplicate rows merged; table `upload_token` | `upgrade`, server start |
 | 1.1.0 | `deposit.deleted_time`, `commander.role`; table `setting` | `upgrade`, server start |
 | 1.2.0 | `deposit.terrain`, `deposit.depleted_by_id`, `commander.deleted_time` | `upgrade` |
 | 1.3.0 | `commander.trial_until` | `upgrade` |
 | 1.4.0 | none | - |
+| 1.6.2 | none (log files in `logs/`) | - |
+| 1.6.1 | none | - |
 | 1.6.0 | no schema change; `deposit.planet_radius` filled from the body's other deposits; duplicates within 100 m marked deleted once (`setting` `dedupe_done`); `db_version` = `1.6.0` | `upgrade` |
 | 1.5.0 | tables `role`, `terrain`; `commander.role` -> `role_id`, `deposit.terrain` -> `terrain_id`, `deposit.system_address` -> `system.address`; `body` gets `system_id` and `journal_id` (journal BodyID); `system.name` and `body.name` no longer unique; `setting` `db_version` = `1.5.0` | `upgrade` |
 
@@ -57,7 +68,7 @@ the database over.
 1. Stop the old server (Ctrl+C in its window, or stop its service).
 2. Copy the old `ed_deposits.db` somewhere safe (a second copy, by hand).
 3. Download the newest release zip from
-   https://github.com/Fumlop/EDRhinoSpotterTeamServer/releases/latest and unpack
+   https://github.com/MarcusFKA/RhinoSpotter-TeamServer/releases/latest and unpack
    it into a new folder, e.g. `deposits_server_new/`.
 4. Copy the old `ed_deposits.db` into that new folder.
 5. In the new folder run `./install.sh` (Linux / Pi) or `install.bat` (Windows).
@@ -85,9 +96,9 @@ the database over.
    lines of the new copy that replaced it (both fixed in 1.1.0).
 2. The update downloads the newest release, stops the server, backs up the
    database, copies the new files (keeps `.env`, the database and `backups/`),
-   runs `upgrade` and starts the server again. Output: `server.log`.
-3. Check `server.log` for the `upgrade` lines (as in A, step 6) and
-   `update check: 1.5.0 is current`.
+   runs `upgrade` and starts the server again. Its output shows the `upgrade`
+   lines (as in A, step 6).
+3. Check the newest file in `logs/` for `update check: <version> is current`.
 4. Check `/health` and the admin page (A, step 8). The admin page footer shows
    `version 1.5.0`.
 
@@ -148,7 +159,7 @@ Merged duplicates: 0 rows removed, 0 deposits, 0 given a rev
 
 - `planet_radius taken ...`: deposits uploaded without a radius got their
   body's; each has a new rev, so every commander downloads them once.
-- `... deposits deleted, once`: duplicates (same body + material within 100 m)
+- `... deposits deleted, once`: duplicates (same body + material within 100 m; from 2.0.0 on 120 m)
   marked deleted; the log lists kept and deleted ones. Commanders remove theirs
   with Settings > Remove bookmarks deleted on server. Details and undo:
   [DEDUPE.md](DEDUPE.md). A second `upgrade` does not run it again.
@@ -160,8 +171,8 @@ Merged duplicates: 0 rows removed, 0 deposits, 0 given a rev
   in the server folder (`.venv/bin/python deposits_cli.py upgrade`, Windows
   `.venv\Scripts\python.exe deposits_cli.py upgrade`) and read its output.
 - **`upgrade` ends with an error**: nothing of its migration was kept. Send the
-  output and `server.log` to the issue tracker
-  (https://github.com/Fumlop/EDRhinoSpotterTeamServer/issues).
+  output, `server.log` and the newest file in `logs/` (names commanders) to the issue tracker
+  (https://github.com/MarcusFKA/RhinoSpotter-TeamServer/issues).
 - **Back to the old version**: stop the server; copy the backup `upgrade`
   printed (`Backup: backups/ed_deposits-<UTC time>.db`, or in `backups/` the
   newest file older than the update) over `ed_deposits.db`; put the old
@@ -170,6 +181,11 @@ Merged duplicates: 0 rows removed, 0 deposits, 0 given a rev
   start, so that one is already 1.5.0. Deposits uploaded after the update are
   lost on the server; RhinoSpotter sends a bookmark again only when it changes,
   or when the commander deletes `upload_data.json` (plugin docs/UPLOAD.md).
+- A release before 2.0.0 does not start on a 2.0.0 database ("run upgrade"): restore the backup as
+  above. Logins of further admins made after the update are lost with it.
+- A release before 2.0.23 does not start on a 2.0.23 database only if it predates 2.0.11: restore
+  the backup as above. The two-step login, the Discord switch and the favicon add no columns, so a
+  database of 2.0.23 also opens with 2.0.11 and later.
 - Never run an old release's `install` or `upgrade` on a 1.5.0 database: a
   1.4.0 server refuses it with "run upgrade", and 1.4.0's `upgrade` adds empty
   old columns, so roles and terrain go missing. Restore the backup instead.

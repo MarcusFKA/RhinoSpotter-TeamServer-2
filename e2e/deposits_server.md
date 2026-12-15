@@ -118,7 +118,7 @@ Not testable on Windows: owner-only modes (600 / 700) of the db, `.env` and back
 5. `/health` 200 without a key.
 6. Alice's plugin uploads the live bookmark copy in batches of 50: panel
    status "N bookmarks uploaded"; every bookmark has a row on the same body +
-   material within 100 m; no two rows of one body + material within 100 m;
+   material within 120 m; no two rows of one body + material within 120 m;
    every row spotted by Alice; revs distinct.
 7. Alice resends everything (upload_data.json deleted): row count and
    max(rev) unchanged.

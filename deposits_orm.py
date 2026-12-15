@@ -149,8 +149,188 @@ class Commander(Declarative_Base):
     # No download before then; TRIAL_OPEN.
     trial_until:    Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
 
+    # 'private' or 'team': what a NEW deposit of this name starts as. Private is the default,
+    # also for an empty value (2.0.7): sharing is a deliberate second step.
+    sharing_default: Mapped[str | None] = mapped_column(String(10), nullable=True)
+
+    # The account the name belongs to (one login, several names); NULL only before `upgrade`.
+    account_id:     Mapped[int | None] = _restrict("account.id")
+    account:        Mapped["Account | None"] = relationship("Account", foreign_keys=[account_id])
+
+    # One name per account is the main one: it gets the account's profile, the key and the login.
+    is_main:        Mapped[bool] = mapped_column(Boolean, nullable=True)
+
     def __repr__(self):
         return f'<{self.__class__.__name__} "{self.name}">'
+
+
+class Account(Declarative_Base):
+    """One login for a player, with one or more commander names (Commander.account_id).
+    Details: docs/SHARING.md, docs/code.md#deposits_auth"""
+    __tablename__ = "account"
+
+    id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name:           Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
+
+    created_time:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    # deposits_auth.hash_password; NULL until the person set one.
+    password_hash:  Mapped[str | None] = mapped_column(String(255), nullable=True)
+    last_login:     Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+
+    # Admin let the account in; NULL: still waiting.
+    approved_time:  Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+
+    # The next login has to set a new password.
+    must_change_pw: Mapped[bool] = mapped_column(Boolean, nullable=True)
+
+    # Discord user id, the one this account logs in with.
+    discord_id:     Mapped[str | None] = mapped_column(String(32), nullable=True, unique=True)
+
+    # Two-step login (TOTP): base32 secret, the step of the last code used, and the recovery
+    # codes (sha256 hex, one per line).
+    totp_secret:    Mapped[str | None] = mapped_column(String(64), nullable=True)
+    totp_last:      Mapped[int | None] = mapped_column(Integer, nullable=True)
+    recovery_codes: Mapped[str | None] = mapped_column(sqlalchemy.Text, nullable=True)
+
+    def __repr__(self):
+        return f'<{self.__class__.__name__} "{self.name}">'
+
+
+class Group(Declarative_Base):
+    """A group of commanders (table group_member holds who is in it, and with which role)."""
+    __tablename__ = "commander_group"
+
+    id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name:           Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
+    description:    Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    owner_id:       Mapped[int | None] = _restrict("commander.id", index=False)
+    created_time:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+
+    def __repr__(self):
+        return f'<{self.__class__.__name__} "{self.name}">'
+
+
+class GroupMember(Declarative_Base):
+    """One commander in one group: owner, admin or member (GROUP_ROLES)."""
+    __tablename__ = "group_member"
+
+    id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+
+    group_id:       Mapped[int] = mapped_column(ForeignKey("commander_group.id",
+                                                           ondelete="CASCADE"), nullable=False)
+    commander_id:   Mapped[int] = mapped_column(ForeignKey("commander.id",
+                                                           ondelete="CASCADE"), nullable=False)
+
+    role:           Mapped[str] = mapped_column(String(10), nullable=False)
+    added_time:     Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class DepositShare(Declarative_Base):
+    """One audience a deposit is shared with: a commander, a group or the team (scope_id NULL)."""
+    __tablename__ = "deposit_share"
+
+    id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+
+    deposit_id:     Mapped[int] = mapped_column(ForeignKey("deposit.id", ondelete="CASCADE"),
+                                                nullable=False)
+    scope:          Mapped[str] = mapped_column(String(10), nullable=False)
+    scope_id:       Mapped[int | None] = mapped_column(Integer, nullable=True)
+    added_time:     Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class ShareEvent(Declarative_Base):
+    """The sharing changes of one commander, in order: what RhinoSpotter pulls to follow them."""
+    __tablename__ = "share_event"
+
+    id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+
+    commander_id:   Mapped[int] = mapped_column(ForeignKey("commander.id", ondelete="CASCADE"),
+                                                nullable=False)
+    deposit_id:     Mapped[int | None] = mapped_column(Integer, nullable=True)
+    action:         Mapped[str] = mapped_column(String(20), nullable=False)
+    rev:            Mapped[int | None] = mapped_column(Integer, nullable=True)
+    time:           Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class GroupWebhook(Declarative_Base):
+    """A Discord webhook a group (or the team, group_id NULL) sends its news to."""
+    __tablename__ = "group_webhook"
+
+    id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+
+    group_id:       Mapped[int | None] = _restrict("commander_group.id", index=False)
+    url:            Mapped[str] = mapped_column(String(500), nullable=False)
+    label:          Mapped[str | None] = mapped_column(String(100), nullable=True)
+
+    on_new:         Mapped[bool] = mapped_column(Boolean, nullable=True)
+    on_depleted:    Mapped[bool] = mapped_column(Boolean, nullable=True)
+    on_member:      Mapped[bool] = mapped_column(Boolean, nullable=True)
+    on_digest:      Mapped[bool] = mapped_column(Boolean, nullable=True)
+
+    created_time:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    # "Server / Channel", looked up once (2.0.8).
+    where_text:     Mapped[str | None] = mapped_column(sqlalchemy.Text, nullable=True)
+
+
+class DiscordRoleMap(Declarative_Base):
+    """One Discord role mapped to a team server role and/or a group."""
+    __tablename__ = "discord_role_map"
+
+    id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+
+    discord_role_id: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
+    role_name:      Mapped[str | None] = mapped_column(String(20), nullable=True)
+    group_id:       Mapped[int | None] = _restrict("commander_group.id", index=False)
+    group_role:     Mapped[str | None] = mapped_column(String(10), nullable=True)
+
+
+class Audit(Declarative_Base):
+    """The admin log, append-only (a trigger refuses changes; docs/code.md)."""
+    __tablename__ = "audit"
+
+    id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    time:           Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    account_id:     Mapped[int | None] = mapped_column(Integer, nullable=True)
+    actor:          Mapped[str | None] = mapped_column(String(100), nullable=True)
+    action:         Mapped[str] = mapped_column(String(40), nullable=False)
+    subject:        Mapped[str | None] = mapped_column(String(200), nullable=True)
+    commander_id:   Mapped[int | None] = mapped_column(Integer, nullable=True)
+    detail:         Mapped[str | None] = mapped_column(sqlalchemy.Text, nullable=True)
+    client:         Mapped[str | None] = mapped_column(String(100), nullable=True)
+
+
+class Session(Declarative_Base):
+    """A login of the team server's own page. The cookie holds the token itself; the table keeps
+    only its sha256 (`token_hash`), and `csrf_hash` the sha256 of the session's CSRF token.
+    `commander_id` NULL: the main login (account ACCOUNT_SYSTEM).
+    Details: docs/code.md#deposits_login
+    """
+    __tablename__ = "session"
+
+    id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    token_hash:     Mapped[str] = mapped_column(String(64), nullable=False, unique=True,
+                                                index=True)
+    account_id:     Mapped[int] = mapped_column(Integer, nullable=False)
+    csrf_hash:      Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_time:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    seen_time:      Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    client:         Mapped[str | None] = mapped_column(String(45), nullable=True)
+
+    # The commander this login was opened with; NULL for the main login.
+    commander_id:   Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class Invitation(Declarative_Base):
+    """An invitation code for the join page (only its sha256 is stored)."""
+    __tablename__ = "invitation"
+
+    id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code_hash:      Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    created_time:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    created_by:     Mapped[str | None] = mapped_column(String(100), nullable=True)
+    used_time:      Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    used_by:        Mapped[str | None] = mapped_column(String(100), nullable=True)
 
 
 class ImportState(Declarative_Base):
@@ -238,9 +418,34 @@ class Deposit(Declarative_Base):
     # Raised to max(rev) + 1 on insert and on every change; a client asks for rev > its last.
     rev:                    Mapped[int] = mapped_column(Integer, nullable=True, index=True)
 
+    # 'private' (the spotter's and their account's own) or 'team'; NULL on old rows counts as
+    # team. New rows start private: sharing is a deliberate second step.
+    sharing:                Mapped[str | None] = mapped_column(String(10), nullable=True)
+
+    # The spotter's account at upload time: what the sharing rules go by.
+    account_id:             Mapped[int | None] = _restrict("account.id")
+    account:                Mapped["Account | None"] = relationship(
+                                "Account", foreign_keys=[account_id])
+
+    # Admin delete: who did it.
+    deleted_by_id:          Mapped[int | None] = _restrict("account.id", index=False)
+
     def __repr__(self):
         return (f'<{self.__class__.__name__} "{self.body.name}" loc:{self.location} '
                 f'({self.latitude}, {self.longitude}) {self.material.name}>')
+
+
+class Blacklist(Declarative_Base):
+    """A system whose deposits no download gives out (deposits_util.blacklisted_systems):
+    by name, by journal SystemAddress, or both; at least one is set."""
+    __tablename__ = 'blacklist'
+
+    id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name:           Mapped[str | None] = mapped_column(String(100), nullable=True)
+    address:        Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    # Naive UTC.
+    added_time:     Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
 
 
 class UploadToken(Declarative_Base):
@@ -270,11 +475,23 @@ class Setting(Declarative_Base):
 
 # Release that last changed the schema: setting 'db_version', written by create_tables() and
 # upgrade. A db without it is from before 1.5.0.
-DB_VERSION = '1.6.0'
+DB_VERSION = '2.0.11'
 
 # Columns added after the first release of this example: (table, column, SQL type).
 # upgrade() adds them.
-ADDED_COLUMNS = (('deposit', 'planet_radius', 'FLOAT'),
+ADDED_COLUMNS = (('commander', 'sharing_default', 'VARCHAR(10)'),
+                 ('deposit', 'sharing', 'VARCHAR(10)'),
+                 ('commander', 'account_id', 'INTEGER REFERENCES account(id)'),
+                 ('commander', 'is_main', 'BOOLEAN'),
+                 ('deposit', 'account_id', 'INTEGER REFERENCES account(id)'),
+                 ('deposit', 'deleted_by_id', 'INTEGER REFERENCES account(id)'),
+                 ('account', 'discord_id', 'VARCHAR(32)'),
+                 ('group_webhook', 'where_text', 'TEXT'),
+                 ('account', 'totp_secret', 'VARCHAR(64)'),
+                 ('account', 'totp_last', 'INTEGER'),
+                 ('account', 'recovery_codes', 'TEXT'),
+                 ('session', 'commander_id', 'INTEGER'),
+                 ('deposit', 'planet_radius', 'FLOAT'),
                  ('deposit', 'rev', 'INTEGER'),
                  ('deposit', 'mined_again_time', 'DATETIME'),
                  ('deposit', 'deleted_time', 'DATETIME'),
@@ -294,7 +511,14 @@ TERRAINS = ('flat', 'hills')
 # Commander.trial_until: upload only until the admin allows the download.
 TRIAL_OPEN = datetime.datetime(9999, 12, 31)
 
-# admin: for a later hosted admin UI; upload and download are the same for both.
+# Account 0 is the server itself (the admin login `--`), never a player.
+ACCOUNT_SYSTEM = (0, '--')
+
+# A deposit's sharing, and what a new one starts as (2.0.7): private is the default.
+SHARING_PRIVATE = 'private'
+SHARING_TEAM = 'team'
+
+# admin: may get a login for the admin page (AdminLogin); upload and download are the same for both.
 ROLES = ('user', 'admin')
 
 LOOKUPS = ((Amount, ('Depleted', 'Low', 'Medium', 'High')),

@@ -14,7 +14,7 @@ Input: a JSON file, a list of entries in the `/submit` format (README, Porting y
 - No backup before a real import.
 - A bad entry (non-surface material, latitude 95, missing field, no commander name):
   stored, or stops the whole import, or skipped without its index and reason printed.
-- A deposit already on the server (same body, material, within 100 m): a second row;
+- A deposit already on the server (same body, material, within 120 m): a second row;
   its spotter replaced by the importing commander; the teammate's amount not taken.
 - Two entries of one deposit in the file: two rows.
 - A commander not on the server: not added, or added twice (same name with spaces), or added without

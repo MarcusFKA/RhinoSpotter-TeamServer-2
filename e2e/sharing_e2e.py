@@ -1,0 +1,543 @@
+"""Sharing end to end (this fork's deposits_sharing): a real server, real /submit requests.
+
+    .venv/bin/python e2e/sharing_e2e.py            # starts its own server on a free port
+    RHINO_URL=http://127.0.0.1:9000 .venv/bin/python e2e/sharing_e2e.py   # against a running one
+
+Checks: a fresh db, three commanders (two in one group), private by default, grant/revoke by
+team / group / commander, the per-commander rev stream (a later grant reaches the commander),
+"deleted": true on revoke, the "more"/"skipped" walk past private rows, sharing_default team.
+The admin pages are driven like a browser: a login as "--" with the session's CSRF token.
+Output: e2e/out/sharing/report.txt
+"""
+import http.cookiejar
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parent
+OUT = HERE / 'out' / 'sharing'
+ADMIN_PASSWORD = 'e2e-admin-password'
+PYTHON = str(ROOT / '.venv' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python'))
+
+results = []
+
+sys.path.insert(0, str(ROOT))
+import sqlalchemy                                                    # noqa: E402
+import deposits_orm                                                  # noqa: E402
+
+
+def check(number, ok, text):
+    results.append((number, bool(ok), text))
+    print(('ok   ' if ok else 'FAIL ') + f'{number:>2} {text}')
+
+
+def cli(*args, env=None):
+    run = subprocess.run([PYTHON, 'deposits_cli.py', *args], cwd=ROOT, capture_output=True,
+                         text=True, env=env)
+    return run.returncode, (run.stdout + run.stderr).strip()
+
+
+def commander_key(name, env):
+    code, output = cli('add', name, env=env)
+    last = output.strip().splitlines()[-1] if output.strip() else ''
+    if code or ': ' not in last:                      # a 64-hex key, not an error message
+        raise SystemExit(f'add {name!r} failed ({code}): {output.strip()[:300]}')
+    return last.split(': ')[-1].strip()
+
+
+def own_account(name, db):
+    """A commander name gets its own account: the same step the admin UI takes. "add" alone
+    writes the name without one (the account 0), which the CLI of a live db fills in."""
+    engine = sqlalchemy.create_engine(f'sqlite:///{db}')
+    with sqlalchemy.orm.Session(engine) as session:
+        commander = session.scalar(sqlalchemy.select(deposits_orm.Commander)
+                                   .where(deposits_orm.Commander.name == name))
+        if commander is not None and commander.account_id in (None,
+                                                             deposits_orm.ACCOUNT_SYSTEM[0]):
+            account = deposits_orm.Account(name=commander.name)
+            session.add(account)
+            session.flush()
+            commander.account_id, commander.is_main = account.id, True
+            session.commit()
+
+
+class AdminUI:
+    """The admin pages as a browser uses them: a login (account "--", ADMIN_PASSWORD) with its
+    session cookie, same-origin form posts, and the session's CSRF token in every post."""
+
+    def __init__(self):
+        self.jar = http.cookiejar.CookieJar()
+        self.opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(self.jar))
+        self.csrf = None
+
+    def _call(self, path, form=None):
+        data = urllib.parse.urlencode(form).encode() if form is not None else None
+        headers = {'Origin': 'http://127.0.0.1:9078', 'Sec-Fetch-Site': 'same-origin'}
+        if data is not None:
+            headers['Content-Type'] = 'application/x-www-form-urlencoded'
+        request = urllib.request.Request('http://127.0.0.1:9078' + path, data=data,
+                                         headers=headers)
+        try:
+            with self.opener.open(request, timeout=20) as answer:
+                return answer.status, answer.read().decode()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read().decode()[:300]
+
+    def login(self):
+        """Log in as "--" (ADMIN_PASSWORD of the test env), then take the token from a page."""
+        self._call('/login', {'name': '--', 'password': ADMIN_PASSWORD})
+        status, page = self._call('/')
+        found = re.search(r'name="csrf" value="([^"]*)"', page)
+        self.csrf = found.group(1) if found else None
+
+        return status
+
+    def page(self, path):
+        return self._call(path)
+
+    def post(self, path, form):
+        return self._call(path, {**form, 'csrf': self.csrf})
+
+    def close(self):
+        self._call('/logout', {'csrf': self.csrf})
+
+
+def wait_for(url, seconds=30):
+    for _ in range(seconds * 4):
+        try:
+            with urllib.request.urlopen(url + '/health', timeout=1) as answer:
+                if answer.status == 200:
+                    return True
+        except Exception:
+            time.sleep(0.25)
+    return False
+
+
+class Server:
+    """Its own db, port and process (RHINO_URL: use a running one instead)."""
+
+    def __init__(self):
+        self.external = os.environ.get('RHINO_URL')
+        self.url = self.external
+        self.process = None
+
+    def start(self, fresh=True):
+        """Start the test server. `fresh=False` keeps the db: a restart in the middle of the
+        test (a CLI write needs the server stopped) must not wipe what was written before."""
+        if self.external:
+            return
+        OUT.mkdir(parents=True, exist_ok=True)
+        self.db = OUT / 'sharing.db'
+        if fresh:
+            for suffix in ('', '-wal', '-shm'):
+                pathlib.Path(str(self.db) + suffix).unlink(missing_ok=True)
+        # PORT as well: the CLI and /health must talk to this server, not to one on the default
+        # port (a running one would make "share" refuse and send the keys nowhere).
+        self.env = {**os.environ, 'DEPOSITS_DB': str(self.db), 'PORT': '9077',
+                    'ADMIN_PASSWORD': ADMIN_PASSWORD, 'ADMIN_PORT': '9078'}
+        self.url = 'http://127.0.0.1:9077'
+        self.port = 9077
+        self.log = open(OUT / 'server.log', 'w')
+        self.process = subprocess.Popen([PYTHON, '-m', 'uvicorn', 'deposits_server:app',
+                                         '--host', '127.0.0.1', '--port', '9077'],
+                                        cwd=ROOT, env=self.env, stdout=self.log,
+                                        stderr=subprocess.STDOUT)
+        if not wait_for(self.url):
+            raise SystemExit('server did not start, see e2e/out/sharing/server.log')
+
+    def stop(self):
+        if self.process:
+            self.process.terminate()
+            self.process.wait(timeout=10)
+            self.log.close()
+
+
+def post(server, body):
+    request = urllib.request.Request(server.url + '/submit', data=json.dumps(body).encode(),
+                                     headers={'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(request, timeout=20) as answer:
+            return answer.status, json.loads(answer.read())
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read()[:300]
+
+
+def download(server, key, after):
+    status, body = post(server, {'access_key': key, 'deposits': [], 'after': after,
+                                 'features': ['deleted']})
+    listed = [(entry['id'], bool(entry.get('deleted'))) for entry in body.get('deposits', [])]
+    return listed, body.get('rev'), body.get('more'), body.get('skipped'), status
+
+
+def walk(server, key, after=0):
+    """The plugin's own loop (rs_core/upload: "while more"), with its two limits:
+    `done` counts listed + skipped and stops the loop, and a request whose rev did not move
+    is not repeated (no progress)."""
+    seen, steps, done = [], 0, 0
+    while True:
+        listed, rev, more, skipped, status = download(server, key, after)
+        seen += listed
+        steps += 1
+        done += len(listed) + (skipped or 0)
+        if not more or rev <= after or done >= 200 or steps > 20:
+            return seen, rev, steps, done
+        after = rev
+
+
+def entry(commander, body, material, latitude):
+    return {'system': 'Sol', 'system_address': 10477373803, 'body': body, 'body_id': 4,
+            'material': material, 'location': 1, 'rigs': 3, 'latitude': latitude,
+            'longitude': 20.0, 'heading': 0, 'planet_radius': 1737400, 'density': 'High',
+            'amount': None, 'depleted': False, 'depleted_at': None,
+            'marked_at': '2026-12-14T10:00:00Z', 'updated_at': '2026-12-14T10:00:00Z',
+            'commander': commander, 'id': f'{commander}-{material}', 'terrain': None}
+
+
+def main():
+    server = Server()
+    server.start()
+    env = getattr(server, 'env', None)
+    try:
+        # --- commanders and a group
+        key_ada = commander_key('CMDR Ada', env)
+        key_bo = commander_key('CMDR Bo', env)
+        key_cy = commander_key('CMDR Cy', env)
+        for name in ('CMDR Ada', 'CMDR Bo', 'CMDR Cy'):
+            own_account(name, server.db)
+        check(1, all(len(key) == 64 for key in (key_ada, key_bo, key_cy)),
+              'three commanders with 256-bit keys')
+
+        status, _ = post(server, {'access_key': key_ada,
+                                  'deposits': [entry('CMDR Ada', 'Luna', 'Gold', 10.0)]})
+        check(2, status == 200, 'upload of one deposit')
+
+        listed, _, _, _, _ = download(server, key_ada, 0)
+        check(3, listed == [(1, False)], f'spotter sees it: {listed}')
+
+        for other in (key_bo, key_cy):
+            listed, _, _, _, _ = download(server, other, 0)
+            check(4, listed == [], f'private by default, other commander sees {listed}')
+
+        # --- group
+        # A group is a write (share events, revs): the CLI refuses it while a server answers, and
+        # this server does. So the two commands are checked both ways: refused here (6), then run
+        # with the test server stopped (5) and started again for the rest.
+        code, output = cli('share', 'group-create', 'Squadron', '--owner', 'CMDR Ada', env=env)
+        check(6, code != 0 and 'running' in output,
+              'share CLI refuses to write while the server runs')
+
+        server.stop()
+        try:
+            code, output = cli('share', 'group-create', 'Squadron', '--owner', 'CMDR Ada', env=env)
+            check(5, code == 0, f'group created once the server is stopped: {output.splitlines()[-1]}')
+            code, output = cli('share', 'group-add', 'Squadron', 'CMDR Bo', env=env)
+            check(5, code == 0, f'member added once the server is stopped: {output.splitlines()[-1]}')
+        finally:
+            server.start(fresh=False)
+
+        import deposits_sharing
+        os.environ['DEPOSITS_DB'] = str(server.db)
+        if not server.external:
+            deposits_orm.engine.dispose()
+            import importlib
+            importlib.reload(deposits_orm)
+            deposits_orm.engine = sqlalchemy.create_engine(
+                f'sqlite:///{server.db}', connect_args={'check_same_thread': False,
+                                                        'timeout': 30})
+            deposits_orm.SessionFactory = sqlalchemy.orm.sessionmaker(
+                bind=deposits_orm.engine, expire_commit=False) if False else \
+                sqlalchemy.orm.sessionmaker(bind=deposits_orm.engine, expire_on_commit=False)
+        with deposits_orm.SessionFactory() as session:
+            deposit = session.get(deposits_orm.Deposit, 1)
+            group = session.scalar(sqlalchemy.select(deposits_orm.Group)
+                                   .where(deposits_orm.Group.name == 'Squadron'))
+            deposits_sharing.set_shares(session, deposit, [('group', group.id)])
+            session.commit()
+
+        listed, rev, _, _, _ = download(server, key_bo, 0)
+        check(7, listed == [(1, False)], f'group member sees the group share: {listed}')
+        listed, _, _, _, _ = download(server, key_cy, 0)
+        check(8, listed == [], f'non-member still sees nothing: {listed}')
+
+        # --- revoke, back to private: the member gets "deleted"
+        with deposits_orm.SessionFactory() as session:
+            deposit = session.get(deposits_orm.Deposit, 1)
+            deposits_sharing.set_shares(session, deposit, [])
+            session.commit()
+
+        listed, rev_after, _, _, _ = download(server, key_bo, rev)
+        check(9, listed == [(1, True)], f'revoked share arrives as deleted: {listed}')
+        listed, _, _, _, _ = download(server, key_bo, rev_after)
+        check(10, listed == [], f'and not again after that rev: {listed}')
+
+        # --- a grant later: the deposit's own rev is old, the share event carries it
+        listed, _, _, _, _ = download(server, key_cy, rev_after)
+        check(11, listed == [], f'Cy sees nothing before the grant: {listed}')
+        with deposits_orm.SessionFactory() as session:
+            deposit = session.get(deposits_orm.Deposit, 1)
+            cy = session.scalar(sqlalchemy.select(deposits_orm.Commander)
+                                .where(deposits_orm.Commander.name == 'CMDR Cy'))
+            deposits_sharing.set_shares(session, deposit, [('commander', cy.id)])
+            session.commit()
+
+        listed, _, _, _, _ = download(server, key_cy, rev_after)
+        check(12, listed == [(1, False)],
+              f'a later grant reaches the commander (after={rev_after}): {listed}')
+
+        # --- team
+        with deposits_orm.SessionFactory() as session:
+            deposit = session.get(deposits_orm.Deposit, 1)
+            deposits_sharing.set_shares(session, deposit, [('team', None)])
+            session.commit()
+        for name, key in (('Bo', key_bo), ('Cy', key_cy)):
+            listed, _, _, _, _ = download(server, key, rev_after)
+            check(13, (1, False) in listed, f'team share reaches {name}: {listed}')
+
+        # --- default 'team' for a commander's new deposits
+        with deposits_orm.SessionFactory() as session:
+            cy = session.scalar(sqlalchemy.select(deposits_orm.Commander)
+                                .where(deposits_orm.Commander.name == 'CMDR Cy'))
+            cy.sharing_default = 'team'
+            session.commit()
+
+        post(server, {'access_key': key_cy,
+                      'deposits': [entry('CMDR Cy', 'Luna', 'Platinum', -12.5)]})
+        listed, _, _, _, _ = download(server, key_ada, 0)
+        check(14, (2, False) in listed, f"sharing_default team: Ada sees Cy's new deposit: {listed}")
+
+        # --- the "more" trap: a page full of deposits Bo may not see, then one Bo may
+        batch = [entry('CMDR Ada', 'Luna', 'Platinum', 30.0 + index * 0.01) for index in range(5)]
+        post(server, {'access_key': key_ada, 'deposits': batch})
+        seen, rev, steps, done = walk(server, key_bo)
+        # One answer for the private rows (rev 2..6), one for the deposit Bo may see (rev 7):
+        # the private block is walked in a single step, not one request per row.
+        # Two answers: the first hands out the rev it walked past (hidden rows counted as
+        # skipped), the second has Bo's deposit. Not one request per private row.
+        check(15, steps <= 3, f'private rows walked in {steps} step(s)')
+
+        # make deposit 2 private for Bo by taking the team share away and granting Cy only
+        with deposits_orm.SessionFactory() as session:
+            deposit = session.get(deposits_orm.Deposit, 2)
+            cy = session.scalar(sqlalchemy.select(deposits_orm.Commander)
+                                .where(deposits_orm.Commander.name == 'CMDR Cy'))
+            deposits_sharing.set_shares(session, deposit, [('commander', cy.id)])
+            session.commit()
+        listed, _, _, skipped, _ = download(server, key_bo, 0)
+        check(16, (2, True) in listed,
+              f'the taken-away share is flagged on server: {listed}')
+        listed, _, _, _, _ = download(server, key_cy, 0)
+        check(17, (2, False) in listed, f'Cy, the new single recipient, still has it: {listed}')
+
+        # --- alts: one account over several commander names (main + alt)
+        key_alt = commander_key('CMDR Ada Alt', env)
+        # Linking is a write as well: the CLI refuses it while the server answers (see 6), so it
+        # runs with the server stopped and the server is started again afterwards.
+        server.stop()
+        try:
+            code, output = cli('account', 'link', 'CMDR Ada', 'CMDR Ada Alt', env=env)
+        finally:
+            server.start(fresh=False)
+        check(18, code == 0, f'alt linked: {output.splitlines()[-1]}')
+
+        listed, _, _, _, _ = download(server, key_alt, 0)
+        check(19, (1, False) in listed,
+              f"the alt sees the main's private deposit: {listed[:3]}")
+
+        # the alt uploads, the main sees and owns it
+        post(server, {'access_key': key_alt,
+                      'deposits': [entry('CMDR Ada Alt', 'Luna', 'Gold', -33.0)]})
+        listed, _, _, _, _ = download(server, key_ada, 0)
+        alt_ids = [deposit_id for deposit_id, deleted in listed if not deleted]
+        check(20, len(alt_ids) >= 3, f"the main sees the alt's deposit: {listed}")
+
+        with deposits_orm.SessionFactory() as session:
+            alt_id = session.scalar(sqlalchemy.select(deposits_orm.Commander.id)
+                                    .where(deposits_orm.Commander.name == 'CMDR Ada Alt'))
+            newest = session.scalar(sqlalchemy.select(deposits_orm.Deposit)
+                                    .where(deposits_orm.Deposit.commander_id == alt_id)
+                                    .order_by(deposits_orm.Deposit.id.desc()))
+            ada = session.scalar(sqlalchemy.select(deposits_orm.Commander)
+                                 .where(deposits_orm.Commander.name == 'CMDR Ada'))
+            alt = session.scalar(sqlalchemy.select(deposits_orm.Commander)
+                                 .where(deposits_orm.Commander.name == 'CMDR Ada Alt'))
+            check(21, deposits_sharing.owns(ada.id, newest) and deposits_sharing.owns(alt.id, newest),
+                  'the main name may act on the alt\'s deposit, and the other way round')
+            deposits_sharing.set_shares(session, newest, [('commander', alt.id)])
+            session.commit()
+        listed, _, _, _, _ = download(server, key_alt, 0)
+        check(22, (newest.id, False) in listed, f'shares set by the main reach the alt: {listed[:3]}')
+
+        # --- depleted: anyone who may see the deposit marks and clears it
+        with deposits_orm.SessionFactory() as session:
+            deposit = session.get(deposits_orm.Deposit, 2)
+            deposits_sharing.set_shares(session, deposit, [('team', None)])
+            session.commit()
+        post(server, {'access_key': key_bo,
+                      'deposits': [dict(entry('CMDR Bo', 'Luna', 'Platinum', -12.5),
+                                        depleted=True, depleted_at='2026-12-14T12:00:00Z')]})
+        listed, _, _, _, _ = download(server, key_ada, 0)
+        status, _ = post(server, {'access_key': key_bo,
+                                  'deposits': [dict(entry('CMDR Bo', 'Luna', 'Platinum', -12.5),
+                                                    depleted=True,
+                                                    depleted_at='2026-12-14T12:00:00Z')]})
+        with deposits_orm.SessionFactory() as session:
+            deposit = session.get(deposits_orm.Deposit, 2)
+            marked = bool(deposit.depleted) and deposit.depleted_by_id is not None
+            by = session.get(deposits_orm.Commander, deposit.depleted_by_id).name
+        check(23, marked and by == 'CMDR Bo',
+              f'a teammate who may see it marks it depleted (by {by})')
+
+        # The clear needs a mined_again_at newer than the mark and inside the window a request
+        # may carry (not over 24 h ahead); the mark is therefore set a moment ago, not in 2026.
+        import datetime
+        now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        mark = (now - datetime.timedelta(minutes=5)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        later = (now - datetime.timedelta(minutes=1)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        post(server, {'access_key': key_bo,
+                      'deposits': [dict(entry('CMDR Bo', 'Luna', 'Platinum', -12.5),
+                                        depleted=True, depleted_at=mark)]})
+        post(server, {'access_key': key_bo,
+                      'deposits': [dict(entry('CMDR Bo', 'Luna', 'Platinum', -12.5),
+                                        depleted=False, mined_again_at=later)]})
+        with deposits_orm.SessionFactory() as session:
+            deposit = session.get(deposits_orm.Deposit, 2)
+            cleared = not deposit.depleted
+        check(24, cleared, 'and clears it again with a later mined_again_at')
+
+        # a name that may not see a deposit leaves its mark alone
+        with deposits_orm.SessionFactory() as session:
+            deposit = session.get(deposits_orm.Deposit, 1)
+            deposits_sharing.set_shares(session, deposit, [])
+            session.commit()
+        post(server, {'access_key': key_bo,
+                      'deposits': [dict(entry('CMDR Ada', 'Luna', 'Gold', 10.0),
+                                        depleted=True, depleted_at='2026-12-14T12:00:00Z')]})
+        with deposits_orm.SessionFactory() as session:
+            deposit = session.get(deposits_orm.Deposit, 1)
+            untouched = not deposit.depleted
+        check(25, untouched, 'a name that may not see the deposit does not mark it')
+
+        # --- several installations at once: same key, same bookmark, parallel requests
+        import threading
+        results_parallel = []
+
+        def burst(index):
+            status, body = post(server, {'access_key': key_ada,
+                                         'deposits': [entry('CMDR Ada', 'Luna', 'Gold',
+                                                            10.0 + index * 0.000001),
+                                                      entry('CMDR Ada', 'Luna', 'Monazite',
+                                                            40.0 + index * 0.01)]})
+            results_parallel.append(status)
+
+        threads = [threading.Thread(target=burst, args=(index,)) for index in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        check(26, results_parallel.count(200) == 8,
+              f'8 parallel uploads of one key: {results_parallel.count(200)}/8 stored')
+
+        with deposits_orm.SessionFactory() as session:
+            revs = session.scalars(sqlalchemy.select(deposits_orm.Deposit.rev)
+                                   .where(deposits_orm.Deposit.rev.is_not(None))).all()
+            unique = len(set(revs)) == len(revs)
+            deposits = session.scalar(sqlalchemy.select(sqlalchemy.func.count(
+                deposits_orm.Deposit.id)))
+        check(27, unique, f'every rev is unique after the parallel batch ({deposits} deposits)')
+
+        # --- accounts and groups through the admin UI (the pages a human uses)
+        status, _, _, _, _ = download(server, key_ada, 0)
+        ui = AdminUI()
+        ui.login()
+        try:
+            check(28, ui.page('/accounts') and ui.page('/groups') and ui.page('/deposits?sharing=team'),
+                  'admin pages /accounts, /groups and the sharing filter answer')
+
+            key_ab = commander_key('CMDR Ab', env)
+            own_account('CMDR Ab', server.db)
+            status, text = ui.post('/groups', {'name': 'Form Check', 'owner': 'CMDR Ab'})
+            check(29, status == 200, f'a form post from the admin page is accepted (status {status})')
+            ui.post('/groups/2/delete', {'confirm': 'Form Check'})
+
+            with deposits_orm.SessionFactory() as session:
+                ada = session.scalar(sqlalchemy.select(deposits_orm.Commander)
+                                     .where(deposits_orm.Commander.name == 'CMDR Ada'))
+                ab = session.scalar(sqlalchemy.select(deposits_orm.Commander)
+                                    .where(deposits_orm.Commander.name == 'CMDR Ab'))
+                ada_account, ab_account = ada.account_id, ab.account_id
+
+            status, _ = ui.post(f'/accounts/{ada_account}/link', {'commander': 'CMDR Ab'})
+            with deposits_orm.SessionFactory() as session:
+                ab = session.scalar(sqlalchemy.select(deposits_orm.Commander)
+                                    .where(deposits_orm.Commander.name == 'CMDR Ab'))
+                linked = (ab.account_id, bool(ab.is_main))
+            check(30, status == 200 and linked == (ada_account, False),
+                  f'the UI links an alt to a main name: account {linked[0]}, main {linked[1]}')
+
+            status, _ = ui.post(f'/accounts/{ada_account}/unlink', {'commander': 'CMDR Ab'})
+            with deposits_orm.SessionFactory() as session:
+                ab = session.scalar(sqlalchemy.select(deposits_orm.Commander)
+                                    .where(deposits_orm.Commander.name == 'CMDR Ab'))
+                split = (ab.account_id != ada_account, bool(ab.is_main))
+            check(31, status == 200 and split == (True, True),
+                  f'the UI gives the alt its own account again: {split}')
+
+            status, _ = ui.post('/groups', {'name': 'Squadron', 'owner': 'CMDR Ada'})
+            with deposits_orm.SessionFactory() as session:
+                group = session.scalar(sqlalchemy.select(deposits_orm.Group)
+                                       .where(deposits_orm.Group.name == 'Squadron'))
+                group_id = group.id if group else None
+            check(32, status == 200 and group_id is not None,
+                  f'the UI creates a group with its owner ({group_id})')
+
+            ui.post(f'/groups/{group_id}/add', {'commander': 'CMDR Bo', 'role': 'member'})
+            ui.post(f'/groups/{group_id}/role', {'commander': 'CMDR Bo', 'role': 'admin'})
+
+            def member_role(name):
+                with deposits_orm.SessionFactory() as session:
+                    member = session.scalar(
+                        sqlalchemy.select(deposits_orm.GroupMember)
+                        .join(deposits_orm.Commander,
+                              deposits_orm.GroupMember.commander_id == deposits_orm.Commander.id)
+                        .where(deposits_orm.GroupMember.group_id == group_id,
+                               deposits_orm.Commander.name == name))
+
+                return member.role if member else None
+
+            role = member_role('CMDR Bo')
+            check(33, role == 'admin', f'the UI adds a member and changes the role: {role}')
+
+            status, _ = ui.post(f'/groups/{group_id}/remove', {'commander': 'CMDR Bo'})
+            check(34, status == 200 and member_role('CMDR Bo') is None,
+                  'the UI removes the member again')
+
+            status, page = ui.page('/deposits')
+            check(35, status == 200 and 'Sharing' in page and 'private' in page,
+                  'the deposits page shows each deposit\'s sharing')
+        finally:
+            ui.close()
+    finally:
+        server.stop()
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    passed = sum(1 for _, ok, _ in results if ok)
+    with open(OUT / 'report.txt', 'w') as report:
+        for number, ok, text in results:
+            report.write(f'{"ok   " if ok else "FAIL "}{number:>2} {text}\n')
+        report.write(f'\n{passed}/{len(results)}\n')
+    print(f'\n{passed}/{len(results)} - e2e/out/sharing/report.txt')
+    return 0 if passed == len(results) else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

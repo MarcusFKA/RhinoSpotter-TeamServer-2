@@ -1,5 +1,79 @@
 # Changelog
 
+## 2.0.23
+
+No database change (2.0.11 stays).
+
+- **Two-step login (2FA)** for a commander account: an authenticator app (TOTP, RFC 6238) with a
+  QR code to scan or a key to type, 8 recovery codes shown once, and turning it off asks for the
+  password. A code that was used already is refused. The login asks for the 6 digits (or a
+  recovery code) after the password. The QR code is drawn by the server itself: no new package.
+- **The whole Discord integration can be switched off** by the main admin (`--`) on the Discord
+  page: off means no Discord login, no role sync, no webhook message and no daily summary. Nothing
+  is deleted; switching on brings everything back as it was. The side bar keeps its entry and
+  shows `Discord (off)` meanwhile. Setting `discord_on` (absent = on). Audit: `discord.switch`.
+- **Tab icon (favicon)**: `/favicon.svg` and a real `/favicon.ico`, both the side bar's mark.
+- **Guess limit, finer**: 5 wrong passwords per account name on top of the 10 per address, in the
+  same 10 minute window; a successful login forgets the name's failures.
+- **A page an admin keeps reads in the server's design** (403) instead of plain text.
+- The 1.x import is gone completely: `deposits_v1.py`, its CLI command and its tests were removed
+  (a 1.x database is imported with the 2.0.x release, then updated).
+- E2E: `phase1_e2e.py` 49/49, `sharing_e2e.py` 38/38, `requests_e2e.py` 32/32,
+  `discord_e2e.py` 31/31, `import_e2e.py` 10/10.
+
+## 2.1.0
+
+Database: new table `blacklist`, `db_version` 2.1.0 (`upgrade`, run by `update` and `install`). No change in the plugin.
+
+- *Blacklist* in the admin page: systems by name, system address or both, whose deposits no player gets. Uploads from there are kept for admins only, marked BLACKLISTED on the Deposits page. Who already downloaded one keeps it. Taken off the list, everyone gets them with the next download.
+- E2E: check 36 (blacklist), `new_key_browser.mjs` check 9, `update_e2e.py` also from 2.0.1. `deposits_server_e2e.py` 272/272 with plugin 8.2.2, `new_key_browser.mjs` 14/14, `update_e2e.py` 18/18, `import_e2e.py` 10/10, `dedupe_e2e.py` 26/26.
+
+## 2.0.1
+
+No database change.
+
+- Deposits page: fixed column widths, the same in every system, and a fixed width for the system name. Before, each system's table had widths of its own, so a long name moved all columns beside it. Room for names as `Col 285 Sector QD-I c10-16 ABC 1 c` and commanders of 20 characters; longer ones wrap.
+- E2E: `new_key_browser.mjs` check 8 (columns at windows of 2200, 1440 and 700 px), 13/13; `deposits_server_e2e.py` 264/264, `update_e2e.py` 12/12.
+
+## 2.0.0
+
+Database: new tables `admin_login` and `admin_session`, `db_version` 2.0.0 (`upgrade`, run by `update` and `install`). New package: segno (QR code).
+
+- Further admins with a login of their own: *Make admin*, then *Login link* on the commander's card gives a one-time link (24 h); behind it the person sets a password and, optionally, scans a QR code for an authenticator app. Only the main login makes links and backups, changes roles, and disables or deletes admins. The log names who changed what.
+- Admin page: a login page in place of the browser's password box (Basic auth is gone; scripts that sent it must log in at `/login`). A login lasts 24 h, also over a server restart; it ends with *Log out* or a new `ADMIN_PASSWORD`.
+- Optional authenticator code (TOTP): `deposits_cli.py totp` makes the key, `ADMIN_TOTP` in `.env` turns it on. Asked on a second page after the password. Each code works once.
+- Commanders on a page of their own (`/commanders`), filter All / Admins / Users; the control room shows how many. On top *Invite a commander*: name, *Full member* or *Trial: upload only*, then a one-time link to send (24 h, *Copy* button). Opened in a browser it shows the access key once; the admin does not see it. The card says LINK NOT OPENED until then, with *New link*. *New key link...* on a card replaces a key the same way; the old key and its upload token stop at once. With the admin page open on `127.0.0.1` (also through an SSH tunnel) nobody else could open a link: there the page shows the key, as before.
+- `install`: the new admin password is shown at the end of the first setup, with the reminder to save it (not when the output of `install.sh` goes to a file: there the place in `.env`). Over SSH also the tunnel command for the admin page.
+- Deposits page: filter All / Active / Depleted / Deleted, Gold / Silver / Bronze, and a *From* date; columns *Rigs*, *Lat, Lon* and *Depleted* (day of the mark). Medals as in the plugin (4 rigs bronze, 5 silver, 6+ gold) on the system line, the location and the deposit.
+- Same body and material within 120 m is one deposit (before: 100 m), for uploads, `import` and `dedupe`. Stored deposits are not joined by it. RhinoSpotter up to 8.2.2 keeps 100 m: who marks a spot 100 to 120 m from a teammate's gets that one as a second bookmark.
+- `TEAM_URL` in `.env`: the server address your commanders enter. The page behind a key link then shows it beside the key, each with a *Copy* button.
+- *Upload link* on the control room (main login): a one-time link, 24 h, by which someone sends their team database without a login. Checked and kept in `migration/`, not loaded.
+- Guess limit: 10 wrong logins per address (IPv6: per /64) and 100 of all addresses in 10 min. Before, a faked `X-Forwarded-For` gave unlimited guesses on a request from the same machine (a proxy there, or the SSH tunnel), and 10 wrong guesses through a proxy locked out the admin too. Now whoever is logged in stays in, and the server machine itself is exempt from the 100.
+- Depleted marks are taken off by the server 40 days after they were set (at start and every hour), and one that old in an upload is ignored. Before, only a ton mined there cleared a mark: each plugin took it off after 40 days, uploaded that without effect, and got the mark back with the next full download.
+- Full download (new server URL or new key) without the deposits deleted before; later downloads list newly deleted ones as before. A deleted deposit is sent without its Depleted mark. Before, the mark of a deleted duplicate landed on the plugin's bookmark of the kept one at each full download; the plugin took it off after 40 days and uploaded a bookmark nobody had touched.
+- Server log: each login, logout and wrong login with its address.
+- `ADMIN_PROXY`: the https proxy in front of a public admin page; needs `ADMIN_TOTP`, accepts only https. Without it, a request with proxy headers is refused (403): an admin page that was reachable through Caddy or a Cloudflare Tunnel against the README stops working until both are set; the log names the reason. [README.md](README.md#admin-page-on-the-internet).
+- A malformed `Origin` header gives 403 (before: error 500). Forms over 16 KB refused before the login; `X-Content-Type-Options`, and HSTS over https.
+- The login check reads the path from the request line, not from a URL built with the `Host` header.
+- E2E: `update_e2e.py` (real update from 1.5.0 and 1.6.2 with both install scripts, 12/12), check 35 (deleted deposits in the download, two PCs of one commander), check 34 (Deposits page: filters, medals, 120 m), check 31 also invite, new key and key link, `new_key_browser.mjs` (the same in headless Edge, 10/10), check 33 (database by upload link), check 32 (marks 40 d old), check 31 (one-time links), check 30 (proxy played by the test, no real nginx), check 26 with the login page. `deposits_server_e2e.py` 264/264 with plugin 8.2.2, `requests_e2e.py` 32/32, `import_e2e.py` 10/10, `dedupe_e2e.py` 26/26. `install.bat` run as a first setup by hand; `install.sh` only in Git Bash on Windows, not on Linux.
+
+## 1.6.2
+
+No database change.
+
+- Log files with limits: `logs/server-<date>.<n>.log`, a new file each day and after 10 MB; 14 days and at most 14 files (140 MB) kept. `LOG_DAYS`, `LOG_MB`, `LOG_DIR` in `.env`. Before: `server.log` without a limit after `update.sh`; no file on Windows or when started by hand.
+- Output redirected to a file (`server.log` after `update.sh`) gets only the start and a crash. Terminal, pipe, systemd journal and the window `update.bat` opens show every line as before. An old `server.log` is kept; delete it when you no longer need it.
+- E2E: check 29 (size, age, count, a file held open, restart, midnight, `LOG_DIR` not writable, pipe), check 25 (after `update.bat` requests are logged in `logs/`). Linux not run. `deposits_server_e2e.py` 186/186, `import_e2e.py` 10/10.
+
+## 1.6.1
+
+No database change.
+
+- Whitespace around the access key (a space or newline pasted along) is trimmed; before, the key was refused.
+- Refused key: a second log line with its length and whitespace count after the trim, never the key: `submit: refused key has 65 characters, 1 whitespace`. Access keys are 64 characters (old ones 32), upload tokens about 140; 65 and 1 = a space or line break inside the key.
+- Release check every 24 h (before: 7 days). `UPDATE_CHECK_DAYS` in `.env` still overrides it.
+- E2E: check 12 covers keys with whitespace around and inside, cut, wrong, empty and not a string. `deposits_server_e2e.py` 177/177.
+
 ## 1.6.0
 
 Run `upgrade` (the update does): it fills radii and removes duplicates once. [docs/MIGRATION.md](docs/MIGRATION.md#d-from-150-to-160), [docs/DEDUPE.md](docs/DEDUPE.md).
@@ -74,4 +148,4 @@ Works with RhinoSpotter 8.0.0 and with older plugins (access key on every upload
 - Backups into `backups/` at start and every 24 h, 14 kept; `deposits_cli.py backup`.
 - Settings in `example.env` / `.env`; `install.sh` / `install.bat`; `run_server.sh` / `run_server.bat`.
 - Access keys 256 bit; db and backups owner-only on Linux.
-- Release check at start and every 7 days (log WARNING); `update.sh` / `update.bat` stop, update, install, start. E2E (plugin repo, check 25) with a local fake release: Windows; Linux not run.
+- Release check at start and every 7 days (log WARNING); `update.sh` / `update.bat` stop, update, install, start. E2E (plugin repo, check 25) with a local fake release: Windows; Linux not run. `deposits_server_e2e.py` 186/186, `import_e2e.py` 10/10.

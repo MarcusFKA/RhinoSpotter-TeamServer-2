@@ -19,8 +19,8 @@ of its own bookmarks.
 - `--apply` without a backup, or a backup not equal to the db before.
 - Kept deposit chosen wrong: a depleted one kept while an active one is deleted; one with fewer
   fields kept over one with more (same depleted state).
-- A deposit deleted that is more than 100 m from its kept one, or on another body / material.
-- Live pairs within 100 m (same body + material) left after `--apply`.
+- A deposit deleted that is more than 120 m from its kept one, or on another body / material.
+- Live pairs within 120 m (same body + material) left after `--apply`.
 - A deposit outside every group changed (rev, deleted_time, fields).
 - Deleted rows without a new rev (clients never learn); kept row's rev not after its group's
   deleted revs (a client that merged both into one bookmark keeps it flagged deleted).
@@ -37,7 +37,7 @@ of its own bookmarks.
 
 ## Not covered
 
-- Groups chained over 100 m (x-y 60 m, y-z 60 m, x-z 120 m): z stays as its own deposit by design;
+- Groups chained over 120 m (x-y 60 m, y-z 60 m, x-z 120 m): z stays as its own deposit by design;
   counted, not checked against a rule.
 - Own bookmarks of a deleted deposit stay on the client (own bookmarks are never removed by the
   server); counted as the remaining local pairs.

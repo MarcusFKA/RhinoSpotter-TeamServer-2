@@ -6,9 +6,10 @@
                                         over this folder, install packages, upgrade the db,
                                         start run_server.sh / .bat again
 
-Kept on update: .env, .venv, backups/, the db, server.pid, server.log.
-RELEASES (env TEAMSERVER_RELEASES) is the GitHub repo URL; its /releases/latest redirects to
-/releases/tag/<tag>.
+Kept on update: .env, .venv, backups/, logs/, the db, server.pid, server.log.
+RELEASES (env TEAMSERVER_RELEASES) is this fork's GitHub repo,
+https://github.com/MarcusFKA/RhinoSpotter-TeamServer; its /releases/latest redirects to
+/releases/tag/<tag>. No release there yet: `check` says so and exits 0, `apply` changes nothing.
 """
 import io
 import os
@@ -21,19 +22,21 @@ import time
 import urllib.request
 import zipfile
 
-VERSION = '1.6.0'
+VERSION = '2.0.23'
 
 # Newest release tag of the server's last check (deposits_server._update_check).
 found = None
 
+# This fork's own repository: the releases published there are the ones this server installs.
+# TEAMSERVER_RELEASES overrides it (a test, a mirror).
 RELEASES = (os.environ.get('TEAMSERVER_RELEASES')
-            or 'https://github.com/Fumlop/EDRhinoSpotterTeamServer')
+            or 'https://github.com/MarcusFKA/RhinoSpotter-TeamServer')
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # PID_FILE: tests, a second server.
 PID_FILE = os.environ.get('PID_FILE') or os.path.join(HERE, 'server.pid')
 
-KEEP = ('.env', '.venv', 'backups', 'server.pid', 'server.log', '.git')
+KEEP = ('.env', '.venv', 'backups', 'logs', 'server.pid', 'server.log', '.git')
 TIMEOUT_S = 20
 
 # Windows GetExitCodeProcess value of a process that still runs.
@@ -195,7 +198,9 @@ def _copy(archive):
 
 
 def _start():
-    """run_server.sh / run_server.bat in the background, output appended to server.log."""
+    """run_server.sh / run_server.bat in the background; log in logs/ (deposits_log). Linux:
+    the output before deposits_log.start() and a crash go to server.log. Windows: the server
+    opens a console of its own (DETACHED_PROCESS), server.log stays empty."""
     log = open(os.path.join(HERE, 'server.log'), 'ab')
 
     if os.name == 'nt':
@@ -233,7 +238,7 @@ def _install(tag, archive, state):
 
     if state == 'stopped':
         _start()
-        print('Server started again; output in server.log.')
+        print('Server started again; log in logs/.')
 
     return code
 
@@ -241,9 +246,22 @@ def _install(tag, archive, state):
 def main(argv):
     command = argv[1] if len(argv) > 1 else 'check'
 
+    if command not in ('check', 'apply'):
+        print('Usage: python deposits_update.py [check|apply]')
+        return 2
+
     tag = latest()
+
+    # No release tag in this repository yet (a fresh clone): nothing to install, and this copy
+    # is the newest. Not an error - `check` stays quiet, `apply` says so and stops.
     if tag is None:
-        print('No release found (no network, or none published yet).')
+        if command == 'check':
+            print(f'No release published in {RELEASES} yet; {VERSION} stays.')
+            return 0
+
+        print(f'Nothing to install: {RELEASES} has no release tag yet '
+              f'(this server runs {VERSION}). Publish a release there first, or copy the '
+              f'files over this folder yourself. Nothing changed.')
         return 1
 
     if not newer(tag):

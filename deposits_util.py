@@ -22,8 +22,9 @@ import sqlalchemy as sa
 import deposits_config
 import deposits_orm
 
-# Same body + material within this distance is the same deposit. m; the plugin's bookmark radius.
-MATCH_DISTANCE_M = 100.0
+# Same body + material within this distance is the same deposit. m; the plugin's bookmark radius
+# (rs_core/cards.SAME_SPOT_M) is 100 m up to 8.2.2.
+MATCH_DISTANCE_M = 120.0
 
 # Without a planet radius on either side: same deposit only at the same lat/lon
 # to this many decimals (the plugin sends 6).
@@ -71,6 +72,39 @@ def backup(keep=BACKUPS_KEPT):
             print(f'backup: {name} not removed: {exc}', file=sys.stderr)
 
     return target
+
+
+def audit(session, action, account_id=None, actor=None, subject=None, commander_id=None,
+          detail=None, client=None, now=None):
+    """One line of the admin log (append-only: the db refuses changes). `actor` and `subject` are
+    text, so a renamed or deleted commander still reads as it was.
+    Details: docs/code.md#audit
+    """
+    session.add(deposits_orm.Audit(
+        time=now or datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None),
+        account_id=account_id, actor=actor, action=action, subject=subject,
+        commander_id=commander_id,
+        detail=detail if detail is None or isinstance(detail, str) else json.dumps(detail),
+        client=short_client(client) if client else None))
+
+    return None
+
+
+def short_client(client):
+    """The visitor's address as the log keeps it: an IPv4 address without its last part, an
+    IPv6 address cut to its /64."""
+    text = str(client or '').strip()
+    if not text:
+        return ''
+
+    if ':' in text:
+        return text.split(':')[0] + ':…'
+
+    parts = text.split('.')
+    if len(parts) == 4:
+        return '.'.join(parts[:3]) + '.x'
+
+    return text[:40]
 
 
 def get_or_add(session, model, name):
@@ -225,15 +259,78 @@ def trial_end(until):
 TOKEN_DAYS = deposits_config.get('TOKEN_DAYS', 42)
 
 
-def delete_commander(session, commander, now):
-    """Admin delete: key replaced by one never shown, tokens removed, inactive, hidden.
-    The row stays: its deposits keep `spotted_by` / `depleted_by`."""
+# setting '<KEY_LINK><commander id>': '<sha256 of the token> <valid until, naive UTC ISO>'.
+KEY_LINK = 'key_link_'
+KEY_LINK_H = 24
+
+
+def new_key(session, commander):
+    """Replace the access key; the old key, the upload token made with it and an unused key link
+    end at once."""
     commander.access_key = secrets.token_hex(32)
-    commander.active = False
-    commander.deleted_time = now
 
     UploadToken = deposits_orm.UploadToken
     statement = sa.delete(UploadToken).where(UploadToken.commander_id == commander.id)
+    session.execute(statement)
+
+    drop_key_link(session, commander)
+
+
+def drop_key_link(session, commander):
+    """End the key link of `commander` nobody opened yet."""
+    Setting = deposits_orm.Setting
+    statement = sa.delete(Setting).where(Setting.name == f'{KEY_LINK}{commander.id}')
+    session.execute(statement)
+
+
+def unopened_links(session):
+    """{commander id: end (naive UTC)} of the key links nobody opened, those past their end too."""
+    Setting = deposits_orm.Setting
+    statement = sa.select(Setting).where(Setting.name.startswith(KEY_LINK, autoescape=True))
+
+    return {int(row.name.removeprefix(KEY_LINK)):
+            datetime.datetime.fromisoformat(row.value.split()[1])
+            for row in session.scalars(statement)}
+
+
+def make_key_link(session, commander, now):
+    """Token of a one-time link to the access key of `commander`; an older one ends."""
+    token = secrets.token_urlsafe(32)
+    until = now + datetime.timedelta(hours=KEY_LINK_H)
+    value = f'{hashlib.sha256(token.encode()).hexdigest()} {until.isoformat(timespec="seconds")}'
+    session.merge(deposits_orm.Setting(name=f'{KEY_LINK}{commander.id}', value=value))
+
+    return token
+
+
+def key_link(session, token, now):
+    """(setting row, commander) the key link `token` opens; (None, None) when used, too old,
+    replaced, or the commander is disabled or deleted."""
+    Setting = deposits_orm.Setting
+    given = hashlib.sha256(token.encode()).hexdigest()
+    statement = sa.select(Setting).where(Setting.name.startswith(KEY_LINK, autoescape=True),
+                                         Setting.value.startswith(given + ' '))
+    row = session.scalars(statement).one_or_none()
+    if row is None or now.isoformat() > row.value.split()[1]:
+        return None, None
+
+    commander = session.get(deposits_orm.Commander, int(row.name.removeprefix(KEY_LINK)))
+    if commander is None or not commander.active or commander.deleted_time is not None:
+        return None, None
+
+    return row, commander
+
+
+def delete_commander(session, commander, now):
+    """Admin delete: key replaced by one never shown, tokens and admin login removed, inactive,
+    hidden.
+    The row stays: its deposits keep `spotted_by` / `depleted_by`."""
+    new_key(session, commander)
+    commander.active = False
+    commander.deleted_time = now
+
+    AdminLogin = deposits_orm.AdminLogin
+    statement = sa.delete(AdminLogin).where(AdminLogin.commander_id == commander.id)
     session.execute(statement)
 
 
@@ -459,6 +556,23 @@ def fill_body_radii(conn):
             count += 1
 
     return count
+
+
+def blacklisted_systems(session, entry_id=None):
+    """Ids of the systems on the blacklist (only of entry `entry_id` when given): same name (any
+    case) or same address. An upload without an address is on the row of its name (get_system)."""
+    System, Blacklist = deposits_orm.System, deposits_orm.Blacklist
+
+    names = sa.select(sa.func.lower(Blacklist.name)).where(Blacklist.name.is_not(None))
+    addresses = sa.select(Blacklist.address).where(Blacklist.address.is_not(None))
+    if entry_id is not None:
+        names = names.where(Blacklist.id == entry_id)
+        addresses = addresses.where(Blacklist.id == entry_id)
+
+    statement = sa.select(System.id).where(sa.or_(sa.func.lower(System.name).in_(names),
+                                                  System.address.in_(addresses)))
+
+    return set(session.scalars(statement))
 
 
 def top_rev(session):

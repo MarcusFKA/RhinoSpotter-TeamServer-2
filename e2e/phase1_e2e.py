@@ -1,0 +1,506 @@
+"""E2E: Registrierung, Antragsstrecke, Profil (PLAN.md phase 1, Antragsstrecke + Zugangsverwaltung).
+
+    .venv/Scripts/python.exe e2e/phase1_runner.py      (Linux: .venv/bin/python)
+
+The runner starts its own server on 127.0.0.1:9180 (upload) and :9181 (admin UI) with a fresh db
+under e2e/out/phasetest/, REGISTRATION_MODE=invite, then runs the checks in this file and stops
+the server again. Nothing of the running production server is touched.
+
+Checks (49): a commander renames one of its own names (the key keeps uploading, the audit log
+says so, the old name is gone from the profile), the whole access key on the profile ("Show the
+key", counted in the audit log),
+the side bar's "logged in as" line (a commander's name and its rights, the admin
+login) and that it reads the same on every admin page, an account's own key view, the join page and its refusals, an admin's invitation code (works once, can be
+deleted), a registration waiting for approval (cannot log in), approve and reject, the commander's
+own pages (deposits, profile, new access key, password change), the role gate, that a password
+change ends every other session of the account, and that the new key uploads. Plus the audit log (phase 3): the page and its filters, the
+role gate, and that the db itself refuses to change or delete a line. And the password hash:
+Argon2id, with a hash of the older scrypt scheme still working and rewritten on login.
+"""
+import http.cookiejar
+import json
+import os
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+
+ADMIN = 'http://127.0.0.1:9181'
+UPLOAD = 'http://127.0.0.1:9180'
+ok_count = 0
+fails = []
+
+
+def check(no, cond, text):
+    global ok_count
+    if cond:
+        ok_count += 1
+        print(f'ok   {no} {text}')
+    else:
+        fails.append(no)
+        print(f'FAIL {no} {text}')
+
+
+def client():
+    jar = http.cookiejar.CookieJar()
+    return jar, urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+
+
+def call(op, path, form=None, base=ADMIN):
+    data = urllib.parse.urlencode(form).encode() if form is not None else None
+    headers = {'Origin': base, 'Sec-Fetch-Site': 'same-origin'}
+    if data is not None:
+        headers['Content-Type'] = 'application/x-www-form-urlencoded'
+    request = urllib.request.Request(base + path, data=data, headers=headers)
+    try:
+        with op.open(request, timeout=30) as answer:
+            return answer.status, answer.read().decode()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode()[:400]
+
+
+def token(page):
+    found = re.search(r'name="csrf" value="([^"]*)"', page)
+    return found.group(1) if found else None
+
+
+def admin():
+    """Log in as account "--" and return the opener with the session's CSRF token."""
+    _, opener = client()
+    call(opener, '/login', {'name': '--', 'password': os.environ['PW']})
+    status, page = call(opener, '/')
+    return opener, token(page)
+
+
+def submit(payload):
+    request = urllib.request.Request(UPLOAD + '/submit', data=json.dumps(payload).encode(),
+                                     headers={'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as answer:
+            return answer.status, json.loads(answer.read())
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode()[:200]
+
+
+def main():
+    # --- 1) the login page points at the registration, and /join answers without a session
+    _, stranger = client()
+    status, login = call(stranger, '/login')
+    check(1, status == 200 and 'href="/join"' in login, 'login page links to /join (mode invite)')
+
+    status, join = call(stranger, '/join')
+    check(2, status == 200 and 'name="code"' in join and 'name="name"' in join,
+          'the join page answers without a session and asks for a code')
+
+    # --- 3/4) a missing or unknown code is refused with a sentence, never a hint
+    status, page = call(stranger, '/join', {'name': 'CMDR Neu', 'password': 'ein langes Passwort',
+                                            'again': 'ein langes Passwort'})
+    check(3, status == 200 and 'invitation code is needed' in page,
+          'no code: refused with a sentence')
+
+    status, page = call(stranger, '/join', {'code': '0' * 32, 'name': 'CMDR Neu',
+                                            'password': 'ein langes Passwort',
+                                            'again': 'ein langes Passwort'})
+    check(4, status == 200 and 'cannot be used' in page,
+          'unknown code: refused, no hint whether it exists')
+
+    # --- 5) an admin makes an invitation code
+    admin_op, admin_token = admin()
+    status, page = call(admin_op, '/invitations', {'csrf': admin_token, 'note': 'E2E Neu'})
+    found = re.search(r'<code>([0-9a-f]{32})</code>', page)
+    code = found.group(1) if found else None
+    check(5, status == 200 and code,
+          f'admin makes an invitation code ({code[:8]}...)' if code else 'admin makes a code')
+
+    # --- 6) a short password is refused with the rule
+    status, page = call(stranger, '/join', {'code': code, 'name': 'CMDR Neu', 'password': 'kurz',
+                                            'again': 'kurz'})
+    check(6, status == 200 and 'needs 12 characters' in page,
+          'short password: refused with the rule')
+
+    # --- 7) the registration goes through and waits
+    status, page = call(stranger, '/join', {'code': code, 'name': 'CMDR Neu',
+                                            'password': 'ein langes Passwort',
+                                            'again': 'ein langes Passwort'})
+    check(7, status == 200 and 'Request sent' in page, 'registration accepted, waits for approval')
+
+    # --- 8) the code works once
+    _, second = client()
+    status, page = call(second, '/join', {'code': code, 'name': 'CMDR Zwei',
+                                          'password': 'ein langes Passwort',
+                                          'again': 'ein langes Passwort'})
+    check(8, 'cannot be used' in page, 'a code works only once')
+
+    # --- 9) a request cannot log in before approval
+    _, waiting = client()
+    call(waiting, '/login', {'name': 'CMDR Neu', 'password': 'ein langes Passwort'})
+    status, after = call(waiting, '/')
+    check(9, 'Log in' in after and 'Control room' not in after,
+          'a request cannot log in before approval')
+
+    # --- 10) the admin sees the request
+    status, requests_page = call(admin_op, '/requests')
+    check(10, status == 200 and 'CMDR Neu' in requests_page and 'WAITING' in requests_page,
+          'the request is listed for the admin')
+
+    # --- 11) approve
+    found = re.search(r'/requests/(\d+)/approve', requests_page)
+    account_id = found.group(1) if found else None
+    status, _ = call(admin_op, f'/requests/{account_id}/approve', {'csrf': admin_token})
+    status2, requests_after = call(admin_op, '/requests')
+    check(11, status == 200 and 'CMDR Neu' not in requests_after,
+          f'approve removes it from the waiting list ({account_id})')
+
+    # --- 12) now the login works and the commander sees its own profile
+    jar, commander = client()
+    call(commander, '/login', {'name': 'CMDR Neu', 'password': 'ein langes Passwort'})
+    status, profile = call(commander, '/me')
+    check(12, status == 200 and 'CMDR Neu' in profile,
+          'after approval the account logs in and sees /me')
+
+    # --- 13) the role gate keeps it off the admin pages
+    status, _ = call(commander, '/accounts')
+    status2, _ = call(commander, '/requests')
+    status3, home = call(commander, '/')
+    check(13, status == 403 and status2 == 403 and 'My deposits' in home
+          and 'Control room' not in home,
+          f'commander is kept off admin pages ({status}, {status2}); "/" sends it on')
+
+    # --- 14/15) the profile makes itself a new access key
+    check(14, 'action="/me/key"' in profile, 'the profile offers a new access key')
+    status, page = call(commander, '/me/key', {'csrf': token(profile), 'commander': 'CMDR Neu'})
+    new_key = re.search(r'<code>([0-9a-f]{64})</code>', page)
+    check(15, status == 200 and new_key, 'the account makes itself a new key')
+
+    # --- 16/17/21) password change: the new one works, other sessions end, this one stays
+    _, other_device = client()
+    call(other_device, '/login', {'name': 'CMDR Neu', 'password': 'ein langes Passwort'})
+    status, profile = call(commander, '/me')
+    status, page = call(commander, '/me/password',
+                        {'csrf': token(profile), 'old': 'ein langes Passwort',
+                         'new': 'noch ein langes Passwort', 'again': 'noch ein langes Passwort'})
+    _, fresh = client()
+    call(fresh, '/login', {'name': 'CMDR Neu', 'password': 'noch ein langes Passwort'})
+    status2, profile2 = call(fresh, '/me')
+    check(16, status == 200 and status2 == 200 and 'CMDR Neu' in profile2,
+          'new password works after the change')
+
+    status3, old_page = call(other_device, '/me')
+    check(17, 'Log in' in old_page and 'My profile' not in old_page,
+          'the other session of the account ended with the password change')
+
+    status4, own_page = call(commander, '/me')
+    check(21, status4 == 200 and 'My profile' in own_page,
+          'the session that changed the password stays')
+
+    # --- 18) a second registration, rejected
+    status, page = call(admin_op, '/invitations', {'csrf': admin_token, 'note': 'E2E Weg'})
+    code2 = re.search(r'<code>([0-9a-f]{32})</code>', page).group(1)
+    _, rejected = client()
+    call(rejected, '/join', {'code': code2, 'name': 'CMDR Weg',
+                             'password': 'ein langes Passwort', 'again': 'ein langes Passwort'})
+    status, requests_page = call(admin_op, '/requests')
+    found = re.search(r'/requests/(\d+)/reject', requests_page)
+    status, _ = call(admin_op, f'/requests/{found.group(1)}/reject', {'csrf': admin_token})
+    status2, requests_after = call(admin_op, '/requests')
+    call(rejected, '/login', {'name': 'CMDR Weg', 'password': 'ein langes Passwort'})
+    status3, after = call(rejected, '/')
+    check(18, 'CMDR Weg' not in requests_after and 'Log in' in after,
+          'rejected request is gone and cannot log in')
+
+    # --- 19) a deleted code reads like an unknown one
+    status, page = call(admin_op, '/invitations', {'csrf': admin_token, 'note': 'E2E Del'})
+    code3 = re.search(r'<code>([0-9a-f]{32})</code>', page).group(1)
+    status, requests_page = call(admin_op, '/requests')
+    found = re.search(r'/invitations/(\d+)/delete', requests_page)
+    call(admin_op, f'/invitations/{found.group(1)}/delete', {'csrf': admin_token})
+    _, late = client()
+    status, page = call(late, '/join', {'code': code3, 'name': 'CMDR Spaet',
+                                        'password': 'ein langes Passwort',
+                                        'again': 'ein langes Passwort'})
+    check(19, 'cannot be used' in page, 'a deleted code reads like an unknown one')
+
+    # --- 38) a code that is for one name registers that name only
+    status, page = call(admin_op, '/invitations', {'csrf': admin_token, 'note': 'E2E Named',
+                                                   'name': 'CMDR Named'})
+    named_code = re.search(r'<code>([0-9a-f]{32})</code>', page)
+    named_code = named_code.group(1) if named_code else None
+    fixed = named_code is not None
+    if named_code:
+        _, fixed_page = call(stranger, '/join?code=' + named_code)
+        fixed = fixed in (True, False) and 'CMDR Named' in fixed_page \
+            and 'readonly' in fixed_page
+    check(38, bool(named_code) and fixed,
+          'a named code fills its name in and keeps it read-only' if named_code
+          else 'admin makes a code for a name')
+
+    # --- 39) that code cannot be taken under another name, and the name still works
+    _, thief = client()
+    status, page = call(thief, '/join', {'code': named_code, 'name': 'CMDR Thief',
+                                         'password': 'ein langes Passwort',
+                                         'again': 'ein langes Passwort'})
+    refused = 'for another commander name' in page
+    _, owner = client()
+    status2, page2 = call(owner, '/join', {'code': named_code, 'name': 'CMDR Named',
+                                           'password': 'ein langes Passwort',
+                                           'again': 'ein langes Passwort'})
+    check(39, refused and status2 == 200 and 'Request sent' in page2,
+          'another name is refused, the code is still open for its own name')
+
+    # --- 40) an existing name cannot get a code (a code is for a new name)
+    status, page = call(admin_op, '/invitations', {'csrf': admin_token, 'name': 'CMDR Named'})
+    check(40, status == 400 and 'already a name' in page,
+          'a code for an existing name is refused')
+
+    # --- 41/42) the side bar says which commander is logged in, and with which rights
+    status, profile = call(commander, '/me')
+    status, deposits_page = call(commander, '/deposits')
+    status, home = call(commander, '/')
+    line = re.search(r'Logged in as</span>.*?<b[^>]*>([^<]*)</b>.*?<span[^>]*>([^<]*)</span>',
+                     deposits_page or '', re.S)
+    check(41, bool(line) and line.group(1) == 'CMDR Neu' and 'commander' in line.group(2),
+          f'a commander sees its own name and its rights in the side bar '
+          f'[{line.groups() if line else deposits_page[:120]!r}]')
+
+    status, admin_home = call(admin_op, '/')
+    admin_line = re.search(r'Logged in as</span>.*?<b[^>]*>([^<]*)</b>.*?<span[^>]*>([^<]*)</span>',
+                           admin_home or '', re.S)
+    check(42, bool(admin_line) and admin_line.group(1) == '--' and 'admin' in admin_line.group(2),
+          f'the admin login is named as such [{admin_line.groups() if admin_line else "no line"}]')
+
+    # --- 43/44) the profile shows the whole key to its owner, and the audit log knows
+    status, profile = call(commander, '/me')
+    shown = re.search(r'action="/me/key/show"', profile or '')
+    check(43, bool(shown) and 'Show the key' in profile,
+          'the profile offers "Show the key" for its own name')
+    status, key_page = call(commander, '/me/key/show',
+                            {'csrf': token(profile), 'commander': 'CMDR Neu'})
+    shown_key = re.search(r'<code>([0-9a-f]{64})</code>', key_page or '')
+    uploads = submit({'access_key': shown_key.group(1) if shown_key else 'x',
+                      'deposits': []})[0]
+    status, audit_body = call(admin_op, '/audit?action=key.show')
+    check(44, status == 200 and bool(shown_key) and uploads == 200 and 'CMDR Neu' in audit_body,
+          f'the shown key is the real one (it uploads) and the view is in the audit log '
+          f'[key={bool(shown_key)} upload={uploads}]')
+
+    # a name that is not the account's is refused: the admin login (account 0) owns other names,
+    # and its own profile lists none of them - so the name of a commander is not its to show.
+    status, refused = call(admin_op, '/me/key/show', {'csrf': admin_token, 'commander': 'CMDR Neu'})
+    no_key = '<code>' + '0' * 64 + '</code>'
+    check(45, status == 200 and no_key not in (refused or '')
+          and 'not one of your names' in (refused or ''),
+          f'an account that does not own the name cannot show its key '
+          f'[{status}, {((refused or "")[:160]).strip()!r}]')
+
+    # --- 20) a stranger cannot open the admin page
+    _, stranger = client()
+    status, page = call(stranger, '/requests')
+    check(20, 'Log in' in page, 'a stranger is sent to the login')
+
+    # --- 23) the admin deletes the whole account of a name, "--" stays
+    status, accounts_page = call(admin_op, '/accounts')
+    # the account of CMDR Weg, by its own delete form (the page lists several accounts)
+    delete_form = re.search(r'action="/accounts/(\d+)/delete"[^>]*>.{0,200}?CMDR Weg',
+                            accounts_page, re.S)
+    if delete_form is None:
+        delete_form = re.search(r'action="/accounts/(\d+)/delete"', accounts_page)
+    status, refused = call(admin_op, f'/accounts/{delete_form.group(1)}/delete',
+                           {'csrf': admin_token, 'confirm': 'wrong name'})
+    check(23, status == 200 and 'exactly to delete' in refused,
+          'a wrong name does not delete the account')
+
+    status, _ = call(admin_op, f'/accounts/{delete_form.group(1)}/delete',
+                     {'csrf': admin_token, 'confirm': 'CMDR Weg'})
+    status2, accounts_after = call(admin_op, '/accounts')
+    check(24, status == 200 and 'CMDR Weg' not in accounts_after,
+          'the typed name deletes the account')
+
+    status, _ = call(admin_op, '/accounts/0/delete', {'csrf': admin_token, 'confirm': '--'})
+    status2, _ = call(admin_op, '/accounts')
+    check(25, status == 403 and 'Control room' in call(admin_op, '/')[1],
+          f'account "--" (the admin login) cannot be deleted ({status})')
+
+    # --- 26..32) the audit log (PLAN.md phase 3)
+    status, page = call(admin_op, '/audit')
+    check(26, status == 200 and 'append-only' in page and 'commander.add' in page
+          and 'request.approve' in page,
+          'the audit page lists the actions of this run')
+
+    status, filtered = call(admin_op, '/audit?action=login')
+    check(27, status == 200 and '<td><span class="mono">login</span></td>' in filtered
+          and 'request.approve' not in filtered.split('<table>')[-1],
+          'the log filters by action')
+
+    # The admin's own lines name "CMDR Neu" as their subject (it approved the request), so only
+    # the lines of that account itself may stay.
+    status, filtered = call(admin_op, '/audit?who=' + urllib.parse.quote('CMDR Neu'))
+    body = filtered.split('<table>')[-1]
+    check(28, status == 200 and 'key.new' in body and 'invitation.make' not in body
+          and '<td>--</td>' not in body,
+          'the log filters by account name')
+
+    # after the password change this session is gone (test 17): the role gate needs a live one
+    _, live = client()
+    call(live, '/login', {'name': 'CMDR Neu', 'password': 'noch ein langes Passwort'})
+    status, page = call(live, '/audit')
+    check(29, status == 403, f'a commander cannot open the audit log ({status})')
+
+    # --- 46) the side bar is the admin menu on every admin page, not a commander's
+    menus = {}
+    for path in ('/', '/accounts', '/requests', '/groups', '/audit', '/discord', '/deposits'):
+        status, body = call(admin_op, path)
+        # the side bar's links (an admin has /groups in it, a commander /groups/webhooks)
+        nav = re.search(r'<nav aria-label="Sections">(.*?)</nav>', body or '', re.S)
+        links = re.findall(r'>([^<]+)</a>', nav.group(1)) if nav else []
+        menus[path] = (bool(links) and links[0] == 'Control room', 'Group webhooks' in links)
+    check(46, all(admin_menu and not commander_menu
+                  for admin_menu, commander_menu in menus.values()),
+          f'an admin keeps the admin menu on every page [{menus}]')
+
+    # --- 47/48/49) a commander renames one of its own names
+    status, profile = call(commander, '/me')
+    status, renamed = call(commander, '/me/rename',
+                           {'csrf': token(profile), 'commander': 'CMDR Neu',
+                            'to': 'CMDR Neu Name'})
+    _, back = call(commander, '/me?done=rename')
+    check(47, status == 200 and 'Renamed' in back and 'CMDR Neu Name' in back
+          and 'CMDR Neu<' not in back.replace('CMDR Neu Name', ''),
+          f'the profile renames one of its own names [{status}, '
+          f'messages={re.findall(chr(34) + "<p class=.good.>([^<]*)" + chr(34), back or "")}, '
+          f'new={"CMDR Neu Name" in (back or "")}, '
+          f'old={"CMDR Neu<" in (back or "").replace("CMDR Neu Name", "")}]')
+
+    # the key is the same key (it still uploads) and the deposits stayed with the name
+    shown_key = re.search(r'<code>([0-9a-f]{64})</code>',
+                          call(commander, '/me/key/show',
+                               {'csrf': token(back), 'commander': 'CMDR Neu Name'})[1])
+    status, audit_body = call(admin_op, '/audit?action=commander.rename')
+    check(48, bool(shown_key) and 'CMDR Neu Name' in audit_body
+          and submit({'access_key': shown_key.group(1), 'deposits': []})[0] == 200,
+          'the key and the deposits stay after the rename, and the audit log says so')
+
+    # The rename stays for the rest of the run: the account is "CMDR Neu Name" from here on
+    # (the two forms above name it that way). The profile must not show the old name as well.
+    _, profile = call(commander, '/me')
+    check(49, 'CMDR Neu<' not in profile.replace('CMDR Neu Name', ''),
+          'the old name is gone from the profile after the rename')
+
+    _, stranger = client()
+    status, page = call(stranger, '/audit')
+    check(30, 'Log in' in page, 'a stranger is sent to the login, not to the log')
+
+    # A line the db refuses to change or delete, also from outside the UI.
+    import sqlite3
+    connection = sqlite3.connect(os.environ['DEPOSITS_DB'])
+    line = connection.execute('SELECT id FROM audit ORDER BY id LIMIT 1').fetchone()[0]
+    try:
+        connection.execute('UPDATE audit SET subject = ? WHERE id = ?', ('rewritten', line))
+        connection.commit()
+        changed = True
+    except sqlite3.IntegrityError:
+        changed = False
+    try:
+        connection.execute('DELETE FROM audit WHERE id = ?', (line,))
+        connection.commit()
+        dropped = True
+    except sqlite3.IntegrityError:
+        dropped = False
+    left = connection.execute('SELECT subject FROM audit WHERE id = ?', (line,)).fetchone()
+    connection.close()
+    check(31, not changed and not dropped and left is not None,
+          'the db refuses to change or delete an audit line')
+
+    # The address is stored without its last part.
+    masked = [row[0] for row in sqlite3.connect(os.environ['DEPOSITS_DB'])
+              .execute('SELECT client FROM audit WHERE client IS NOT NULL LIMIT 20')]
+    check(32, bool(masked) and all(not c.endswith('.1') and not c.startswith('127.0.0.1')
+                                   for c in masked),
+          f'addresses are stored masked ({masked[0] if masked else "none"})')
+
+    # --- 33/34) the password hash is Argon2id, and a hash of the older scrypt scheme still logs
+    # an account in (and is rewritten to Argon2id on that login)
+    import hashlib
+    import sqlite3
+    connection = sqlite3.connect(os.environ['DEPOSITS_DB'])
+    stored = connection.execute('SELECT password_hash FROM account WHERE name = ?',
+                                ('CMDR Neu Name',)).fetchone()[0]
+    connection.close()
+    check(33, stored.startswith('$argon2id$v=19$m=65536,t=3,p=4$'),
+          f'the stored hash is Argon2id ({stored[:24]}...)')
+
+    legacy = 'ein langes Passwort'
+    salt = bytes.fromhex('ab' * 16)
+    digest = hashlib.scrypt(legacy.encode(), salt=salt, n=16384, r=8, p=1, dklen=32)
+    old_hash = f'scrypt$16384$8$1${salt.hex()}${digest.hex()}'
+    connection = sqlite3.connect(os.environ['DEPOSITS_DB'])
+    connection.execute('UPDATE account SET password_hash = ? WHERE name = ?',
+                       (old_hash, 'CMDR Neu Name'))
+    connection.commit()
+    connection.close()
+    _, legacy_login = client()
+    call(legacy_login, '/login', {'name': 'CMDR Neu Name', 'password': legacy})
+    status, page = call(legacy_login, '/me')
+    connection = sqlite3.connect(os.environ['DEPOSITS_DB'])
+    rewritten = connection.execute('SELECT password_hash FROM account WHERE name = ?',
+                                   ('CMDR Neu Name',)).fetchone()[0]
+    connection.close()
+    check(34, status == 200 and 'My profile' in page and rewritten.startswith('$argon2id$'),
+          'a hash of the older scrypt scheme still logs in and is rewritten as Argon2id')
+
+    # --- 35/36/37) must_change_pw: a password set for the account (by an admin)
+    # blocks the UI until the owner sets its own. Only the password page, the login and the way
+    # out stay open.
+    connection = sqlite3.connect(os.environ['DEPOSITS_DB'])
+    connection.execute('UPDATE account SET must_change_pw = 1 WHERE name = ?',
+                       ('CMDR Neu Name',))
+    connection.commit()
+    connection.close()
+    _, first = client()
+    call(first, '/login', {'name': 'CMDR Neu Name', 'password': 'ein langes Passwort'})
+    status, page = call(first, '/deposits')
+    _, shown = call(first, '/me/password')
+    check(35, status == 200 and 'Set your password' in page
+          and 'name="old"' not in shown,
+          'must_change_pw: /deposits leads to the password page, which asks no current password')
+
+    # The page carries the session's CSRF token; a form of this UI without it is refused.
+    status, page = call(first, '/me/password')
+    csrf = token(page)
+    call(first, '/me/password', {'csrf': csrf, 'new': 'Mein eigenes Passwort 1',
+                                 'again': 'anders'})
+    still = sqlite3.connect(os.environ['DEPOSITS_DB']).execute(
+        'SELECT must_change_pw FROM account WHERE name = ?', ('CMDR Neu Name',)).fetchone()[0]
+    call(first, '/me/password', {'csrf': csrf, 'new': 'Mein eigenes Passwort 1',
+                                 'again': 'Mein eigenes Passwort 1'})
+    connection = sqlite3.connect(os.environ['DEPOSITS_DB'])
+    flag, own_hash = connection.execute(
+        'SELECT must_change_pw, password_hash FROM account WHERE name = ?',
+        ('CMDR Neu Name',)).fetchone()
+    connection.close()
+    status, page = call(first, '/me?done=first')
+    check(36, still and not flag and own_hash.startswith('$argon2id$')
+          and status == 200 and 'Your own password is set' in page,
+          f'a mismatch keeps the block, the matching pair lifts it and lands on the profile '
+          f'[still={still}, flag={flag}, hash={(own_hash or "")[:12]}, {status}, '
+          f'{(page or "")[:120]!r}]')
+
+    _, again_login = client()
+    call(again_login, '/login', {'name': 'CMDR Neu Name', 'password': 'Mein eigenes Passwort 1'})
+    status, page = call(again_login, '/deposits')
+    check(37, status == 200 and 'My deposits' in page,
+          f'after that the account reaches its deposits page as usual [{status}, '
+          f'{(page or "")[:120]!r}]')
+
+    # --- 22) the new key works for the upload, an unknown one does not
+    status, _ = submit({'access_key': new_key.group(1), 'deposits': []})
+    status2, _ = submit({'access_key': '0' * 64, 'deposits': []})
+    check(22, status == 200 and status2 == 401,
+          f'the new key uploads ({status}), an unknown key is refused ({status2})')
+
+    print(f'\n{ok_count}/{ok_count + len(fails)} - fails: {fails}')
+
+    return 0 if not fails else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

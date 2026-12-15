@@ -147,7 +147,7 @@ def main():
     check("4 missing commanders added with a key printed, once each (spaces trimmed), none for the empty name; "
           "the disabled one stays disabled with a note",
           set(keys) == {"Added CMDR Old Bob", "Added CMDR Old Cy"} and all(len(k) == 64 for k in keys.values())
-          and after[2] == before[2] + 2 and "Note: CMDR Gone is disabled" in text
+          and after[2] == before[2] + 2 and "Note: CMDR Gone is not active" in text
           and db("SELECT active FROM commander WHERE name = 'CMDR Gone'") == [(0,)], sorted(keys))
     known = db("SELECT c.name, a.name, t.name FROM deposit d JOIN body b ON b.id = d.body_id JOIN commander c "
                "ON c.id = d.commander_id LEFT JOIN amount a ON a.id = d.amount_id "
