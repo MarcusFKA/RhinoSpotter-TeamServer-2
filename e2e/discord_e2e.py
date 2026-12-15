@@ -42,6 +42,7 @@ import json
 import os
 import re
 import secrets
+import sqlite3 as _sqlite3
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -200,29 +201,30 @@ def path_of(url):
 def start_login(op):
     """Open /discord/login and follow Discord's redirect back to the callback, as a browser
     does. Returns the callback's (status, page)."""
+    # A fresh browser: a cookie of an earlier login (a session, a pending Discord user) would
+    # otherwise make this login land on the page of that earlier one.
+    # No fresh browser here: a browser keeps its cookies, and so does this one - a second login
+    # in the same browser must behave like one in a browser that was already on the server.
     status, page, url = call(op, '/discord/login')
     target = path_of(url)
-    if status == 200 and 'discord/callback' not in target:
-        print('DEBUG_NOLOGIN', url[:60], '|', page[page.find('<main'):][:120].replace('\n', ' '),
-              [(c.name, c.value[:10]) for c in op.handlers[-2].cookiejar])
+    print('DEBUG_LOGIN', status, url[:50], '|', target[:50], '|',
+          [(c.name, c.value[:14]) for c in op.handlers[-2].cookiejar])
     print('DEBUG_TARGET', status, target[:70], '|',
           page[page.find('<main'):][:70].replace('\n', ' '),
           [(c.name, c.value[:10]) for c in op.handlers[-2].cookiejar])
     status, page, url = call(op, target)
     # The callback answers with a redirect to the page after the login; a browser follows it.
     follow = path_of(url)
-    print('DEBUG_CALLBACK', status, url[:40], '|',
-          page[page.find('<main'):][:70].replace('\n', ' '),
-          [(c.name, c.value[:10]) for c in op.handlers[-2].cookiejar])
-    if follow.rstrip('/') == target.rstrip('/'):
+    # A redirect back to the callback itself is no page: it only repeats the same step.
+    if follow.rstrip('/') == target.rstrip('/') or 'discord/callback' in follow:
         return status, page, url
 
     status, page, url = call(op, follow)
     # The page after the login may redirect once more (a Discord account that is an admin goes
     # on to its own pages): a browser follows that too.
     again = path_of(url)
-    print('DEBUG_STEP', follow[:50], '->', again[:50], status,
-          page[page.find('<main'):][:60].replace('\n', ' '))
+    print('DEBUG_STEP', follow[:40], '->', again[:40], status,
+          page[page.find('<main'):][:70].replace('\n', ' '))
     if again.rstrip('/') != follow.rstrip('/'):
         status, page, url = call(op, again)
         third = path_of(url)

@@ -741,14 +741,14 @@ def test_discord(request: fastapi.Request):
 @admin.app.get('/discord/login')
 def discord_login(request: fastapi.Request, next: str = '/'):
     """Start the Discord login: a fresh state into a short-lived cookie, then off to Discord."""
-    admin.logger.info(f'discord: login asked, who={admin._admin.get(None)!r}')
     with deposits_orm.SessionFactory() as session:
-        if not deposits_discord.enabled(session):
-            admin.logger.info('discord: login off')
-            return admin._back('/login?error=' + urllib.parse.quote(
-                'The Discord login is not set up on this server: use your account and password.'))
-
+        on = deposits_discord.enabled(session)
         row = _settings_row(session)
+    admin.logger.info(f'discord: login asked, enabled={on} next={next!r} '
+                      f'who={admin._admin.get(None)!r}')
+    if not on:
+        return admin._back('/login?error=' + urllib.parse.quote(
+            'The Discord login is not set up on this server: use your account and password.'))
 
     if not next.startswith('/') or next.startswith('//'):
         next = '/'
