@@ -334,7 +334,13 @@ class Invitation(Declarative_Base):
     created_time:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
     created_by:     Mapped[str | None] = mapped_column(String(100), nullable=True)
     used_time:      Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
-    used_by:        Mapped[str | None] = mapped_column(String(100), nullable=True)
+    used_account_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    # A code can expire, belong to a group, carry a note, or be meant for one commander name.
+    expires_time:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    group_id:       Mapped[int | None] = mapped_column(Integer, nullable=True)
+    note:           Mapped[str | None] = mapped_column(String(200), nullable=True)
+    commander_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
 
 class ImportState(Declarative_Base):
@@ -495,6 +501,11 @@ ADDED_COLUMNS = (('commander', 'sharing_default', 'VARCHAR(10)'),
                  ('account', 'totp_last', 'INTEGER'),
                  ('account', 'recovery_codes', 'TEXT'),
                  ('session', 'commander_id', 'INTEGER'),
+                 ('invitation', 'expires_time', 'DATETIME'),
+                 ('invitation', 'group_id', 'INTEGER'),
+                 ('invitation', 'note', 'VARCHAR(200)'),
+                 ('invitation', 'commander_name', 'VARCHAR(100)'),
+                 ('invitation', 'used_account_id', 'INTEGER'),
                  ('deposit', 'planet_radius', 'FLOAT'),
                  ('deposit', 'rev', 'INTEGER'),
                  ('deposit', 'mined_again_time', 'DATETIME'),

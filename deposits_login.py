@@ -234,19 +234,32 @@ def _is_admin(commander):
     return commander.active and commander.deleted_time is None and commander.role.name == 'admin'
 
 
+def _approved(commander):
+    """Whether the account behind `commander` was let in: a registration waits on /requests
+    until an admin approves it. A name without an account counts as approved."""
+    if commander.account_id is None:
+        return True
+
+    with deposits_orm.SessionFactory() as session:
+        account = session.get(deposits_orm.Account, commander.account_id)
+
+    return account is not None and account.approved_time is not None
+
+
 def _live(commander):
-    """Whether a commander may open the admin page: an admin with an active name."""
-    return (commander is not None and _is_admin(commander)
-            and commander.deleted_time is None and commander.active)
+    """Whether a commander may log in here: an approved, active name."""
+    return (commander is not None and commander.active and commander.deleted_time is None
+            and _approved(commander))
 
 
 def has_named():
     """Whether more than the main login exists, so the login page asks for a name."""
-    statement = sa.select(deposits_orm.Commander).where(deposits_orm.Commander.role_id.is_not(None))
+    # Every approved, active name can log in here, so the page has to ask which one.
+    statement = sa.select(deposits_orm.Commander)
     with deposits_orm.SessionFactory() as session:
         names = [c for c in session.scalars(statement) if _live(c)]
 
-    return len(names) > 1
+    return len(names) > 0
 
 
 def _named(name):
@@ -458,6 +471,12 @@ def logged_in(request):
         commander = db.get(deposits_orm.Commander, row.commander_id)
         if not _live(commander) or commander.account_id != row.account_id:
             db.delete(row)
+            db.commit()
+            return None
+
+        # The admin pages are the admins' and the main login's: a commander (role user) has its
+        # own pages only (deposits, profile, password, its groups' webhooks).
+        if commander.role is None or commander.role.name != 'admin':
             db.commit()
             return None
 

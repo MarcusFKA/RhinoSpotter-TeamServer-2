@@ -253,8 +253,8 @@ LOGO = ('<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#f0
 
 NAV = (('/', 'Control room'), ('/commanders', 'Commanders'), ('/accounts', 'Accounts'),
        ('/groups', 'Groups'), ('/deposits', 'Deposits'), ('/requests', 'Requests'),
-       ('/#backups', 'Backups'), ('/audit', 'Audit log'), ('/blacklist', 'Blacklist'),
-       ('/discord', 'Discord'), ('/me', 'My profile'))
+       ('/invitations', 'Invitations'), ('/#backups', 'Backups'), ('/audit', 'Audit log'),
+       ('/blacklist', 'Blacklist'), ('/discord', 'Discord'), ('/me', 'My profile'))
 
 # A commander's own pages (role 'user'): no accounts, no other names, no log.
 NAV_COMMANDER = (('/deposits', 'My deposits'), ('/me', 'My profile'),
@@ -400,7 +400,8 @@ async def guard(request, call_next):
     # Not request.url.path: that one is parsed from the Host header, too.
     path = request.scope['path']
     links = ('/key/', '/migrate/')
-    is_open = (path in ('/login', '/login/code', '/favicon.svg', '/favicon.ico')
+    # /join: registration without a session (it makes an account that waits for approval).
+    is_open = (path in ('/login', '/login/code', '/join', '/favicon.svg', '/favicon.ico')
                or path.startswith(links))
     who = None
 
@@ -496,6 +497,8 @@ def _page(title, body, here='', admin=True, message=''):
     `message` above the body, then `body`."""
     links = ''.join(f'<a href="{href}"{" class=on" if href == here else ""}>{label}</a>'
                     for href, label in _nav(admin))
+    if not message:
+        message = _pending_message()
     said = f'<p class="note">{_e(message)}</p>' if message else ''
 
     return _html(title, (
@@ -704,12 +707,11 @@ def _crew(session):
 
 def _login_page(message='', status=200):
     named = deposits_login.has_named()
-    name = ''
-    if named:
-        name = ('<label for="name">Commander name</label>'
-                '<input id="name" name="name" autocomplete="username" autofocus>'
-                '<p class="dim">Main admin: leave this empty.</p>')
-
+    # The name field stays on the page even when no commander can log in yet: with a name typed
+    # the login reads it, without one it is the main login.
+    name = ('<label for="name">Commander name</label>'
+            '<input id="name" name="name" autocomplete="username">'
+            '<p class="dim">Main admin: leave this empty.</p>')
     whose = '' if named else '<p class="dim">ADMIN_PASSWORD in .env on the server.</p>'
 
     return _html('Admin login', (
@@ -1267,9 +1269,29 @@ def _is_main():
     return _admin.get() == ''
 
 
+def _flash(text, bad=False):
+    """A sentence for the page the next redirect lands on."""
+    if text:
+        _MESSAGES.set(text)
+
+
+def _pending_message():
+    """The sentence a view left for this request with _flash(), or ''."""
+    return _MESSAGES.get()
+
+
+_MESSAGES = contextvars.ContextVar('messages', default='')
+
+
 def _note_box(request, text, bad=False):
-    """Message above a page's body from `?done=`/`?error=` (the words are fixed, not echoed)."""
-    return text
+    """Message above a page's body from `?done=`/`?error=` (the words are fixed, not echoed).
+    A sentence the view set with _flash() counts when the URL names no message."""
+    if text:
+        return text
+
+    said, is_bad = _MESSAGES.get()
+
+    return said if said and (is_bad == bool(bad)) else ''
 
 
 def _account_rows(session):
@@ -1350,7 +1372,7 @@ def accounts_page(done: str = '', error: str = ''):
         f'<p class="dim">One login per player, with one or more commander names. '
         f'A new name is made on <a href="/commanders">Commanders</a>.</p>'
         f'<div class="cards crew">{"".join(cards)}</div>'),
-        '/accounts', message=message or error)
+        '/accounts', message=message or error or _pending_message())
 
 
 @app.post('/accounts/{account_id}/delete')
@@ -1496,6 +1518,10 @@ def groups_page(done: str = '', error: str = ''):
     message = {'new': 'The group is made.', 'delete': 'The group is deleted.',
                'add': 'The commander is in the group.',
                'role': 'The role is saved.'}.get(done, '') or error
+    if done:
+        _flash(message)
+    elif error:
+        _flash(error, bad=True)
 
     return _page('Groups', (
         f'<p class="dim">A group is an audience for spots: a spot shared with a group is seen by '
@@ -1506,7 +1532,7 @@ def groups_page(done: str = '', error: str = ''):
         f'<label><b>Owner</b><select name="owner" aria-label="Owner">{owners}</select></label>'
         f'<label><b>Description</b><input name="description" maxlength="255"></label>'
         f'<button class="primary">Make the group</button></form>'
-        f'{cards or "<p class=\'dim\'>No group yet.</p>"}'), '/groups', message=message)
+        f'{cards or "<p class=\'dim\'>No group yet.</p>"}'), '/groups', message=message or _pending_message())
 
 
 @app.post('/groups')
@@ -1545,6 +1571,7 @@ async def add_group(request: fastapi.Request):
         session.commit()
 
     _log(f'group {name!r} made, owner {owner!r}')
+    _flash('The group is made.')
 
     return _back('/groups?done=new')
 
@@ -1662,6 +1689,380 @@ async def delete_group(request: fastapi.Request, group_id: int):
 
     return _back('/groups?done=delete')
 
+# --- Registration: /join and the invitation codes -----------------------------------------
+def _code_box(code, note=''):
+    """A freshly made code, once: only its hash is stored."""
+    return (f'<div class="box"><h2>Invitation code</h2>'
+            f'<p class="key"><code>{_e(code)}</code></p>'
+            f'<p class="dim">Show it once: only its hash is stored. It works once and '
+            f'expires after {deposits_auth.INVITE_DAYS} days.</p>'
+            f'{f"<p class=dim>{_e(note)}</p>" if note else ""}</div>')
+
+
+def _name_taken(session, name):
+    """Whether a commander name or a login of that name exists already (deleted names count)."""
+    return (session.scalar(sa.select(deposits_orm.Commander)
+                           .where(deposits_orm.Commander.name == name)) is not None
+            or session.scalar(sa.select(deposits_orm.Account)
+                              .where(deposits_orm.Account.name == name)) is not None)
+
+
+@app.get('/invitations')
+def invitations_page(done: str = '', error: str = ''):
+    """The invitation codes: what is open, used or expired, and the form for a new one."""
+    with deposits_orm.SessionFactory() as session:
+        rows = session.scalars(sa.select(deposits_orm.Invitation)
+                               .order_by(deposits_orm.Invitation.id.desc())).all()
+        groups = session.scalars(sa.select(deposits_orm.Group)
+                                 .order_by(deposits_orm.Group.name)).all()
+
+    lines = ''
+    for row in rows:
+        state = deposits_auth.invitation_state(row)
+        lines += (f'<tr><td class="mono">{row.id}</td>'
+                  f'<td>{"<b>" + _e(state) + "</b>" if state == "open" else _e(state)}</td>'
+                  f'<td>{_e(row.commander_name or "any name")}</td>'
+                  f'<td class="dim">{_e(row.note or "")}</td>'
+                  f'<td class="dim">{row.created_time.strftime("%Y-%m-%d %H:%M") if row.created_time else ""}</td>'
+                  f'<td>{_e(row.expires_time.strftime("%Y-%m-%d") if row.expires_time else "never")}</td>'
+                  f'<td><form method="post" action="/invitations/{row.id}/delete" class="inline">'
+                  f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
+                  f'<button class="danger">Delete</button></form></td></tr>')
+
+    options = ''.join(f'<option value="{g.id}">{_e(g.name)}</option>' for g in groups)
+    mode = deposits_auth.registration_mode()
+    said = {'new': 'The code is made: show it now, it is not stored.',
+            'delete': 'The code is deleted.'}.get(done, '') or error
+    if done:
+        _flash(said)
+    elif error:
+        _flash(error, bad=True)
+
+    return _page('Invitations', (
+        f'<p class="dim">Registration mode: <b>{_e(mode)}</b>. A code lets one person register; '
+        f'their account waits for approval on the Requests page.</p>'
+        f'<form method="post" action="/invitations" class="box"><h2>New code</h2>'
+        f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
+        f'<label><b>Note</b><input name="note" maxlength="200" placeholder="who is it for"></label>'
+        f'<label><b>Name</b><input name="name" maxlength="{MAX_NAME}" '
+        f'placeholder="only this commander name (optional)"></label>'
+        f'<label><b>Group</b><select name="group_id" aria-label="Group">'
+        f'<option value="">no group</option>{options}</select></label>'
+        f'<button class="primary">Make a code</button></form>'
+        f'<div class="scroll"><table><thead><tr><th>#</th><th>State</th><th>Name</th>'
+        f'<th>Note</th><th>Made</th><th>Expires</th><th></th></tr></thead>'
+        f'<tbody>{lines or "<tr><td class=dim colspan=7>No code yet.</td></tr>"}'
+        f'</tbody></table></div>'), '/invitations', message=said or _pending_message())
+
+
+@app.post('/invitations')
+async def make_invitation(request: fastapi.Request):
+    """Make a code. A code for a name that exists already is refused (400)."""
+    form = request.state.form
+    note = (form.get('note') or '').strip() or None
+    name = (form.get('name') or '').strip() or None
+    group_id = (form.get('group_id') or '').strip()
+
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        if name is not None:
+            if not _name_ok(name):
+                return _page('Invitations', '<p class="bad">That name cannot be used.</p>',
+                             '/invitations')
+            if _name_taken(session, name):
+                return fastapi.responses.HTMLResponse(
+                    '<!DOCTYPE html><html><body><p>There is already a name of that name: a code '
+                    'is for a new commander name.</p></body></html>', 400)
+
+        group = session.get(deposits_orm.Group, int(group_id)) if group_id.isdigit() else None
+        row, code = deposits_auth.new_invitation(
+            session, group_id=group.id if group is not None else None, note=note,
+            created_by=_admin.get() or 'main', commander_name=name)
+        deposits_util.audit(session, 'invitation.make', actor=_admin.get() or 'main',
+                            subject=name, detail={'note': note, 'id': row.id})
+        session.commit()
+
+    _log(f'invitation code {row.id} made')
+
+    return _page('Invitations', _code_box(code, note or ''), '/invitations',
+                 message='The code is made: show it now, it is not stored.')
+
+
+@app.post('/invitations/{invite_id}/delete')
+async def delete_invitation(request: fastapi.Request, invite_id: int):
+    """Delete a code: it reads like an unknown one from then on."""
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        row = session.get(deposits_orm.Invitation, invite_id)
+        if row is None:
+            raise fastapi.HTTPException(404)
+        session.delete(row)
+        deposits_util.audit(session, 'invitation.delete', actor=_admin.get() or 'main',
+                            subject=row.commander_name, detail={'id': invite_id})
+        session.commit()
+
+    return _back('/invitations?done=delete')
+
+
+@app.get('/join')
+def join_page(code: str = '', error: str = '', done: str = ''):
+    """Registration without a session: a code, a commander name and a password. The account
+    waits for approval afterwards."""
+    mode = deposits_auth.registration_mode()
+    if done:
+        return _text_page('Request sent', (
+            '<p class="good">Request sent.</p>'
+            '<p>An admin of this team server has to approve it before you can log in.</p>'
+            '<p><a class="button" href="/login">Back to the log in</a></p>'))
+
+    if mode == 'closed':
+        return _text_page('Registration is closed',
+                          '<p>Registration is closed: ask an admin of this team server.</p>')
+
+    fixed = ''
+    if code:
+        with deposits_orm.SessionFactory() as session:
+            row = deposits_auth.find_invitation(session, code)
+            if row is not None and row.commander_name:
+                fixed = row.commander_name
+
+    said = f'<p class="bad">{_e(error)}</p>' if error else ''
+    name_input = (f'<input name="name" value="{_e(fixed)}" readonly required>'
+                  if fixed else f'<input name="name" maxlength="{MAX_NAME}" required>')
+    code_input = (f'<input name="code" value="{_e(code)}" readonly>'
+                  if code else '<input name="code" autocomplete="off" placeholder="32 characters">')
+    hint = ('<p class="dim">An invitation code is needed: ask an admin of this team server.</p>'
+            if mode == 'invite' else '')
+
+    return _text_page('Join', (
+        f'{said}{hint}<div class="panel" style="max-width:460px;padding:16px">'
+        f'<form method="post" action="/join" class="acts">'
+        f'<label>Invitation code{code_input}</label>'
+        f'<label>Commander name{name_input}</label>'
+        f'<label>Password<input type="password" name="password" required></label>'
+        f'<label>Password again<input type="password" name="again" required></label>'
+        f'<button class="primary">Send the request</button></form></div>'))
+
+
+@app.post('/join')
+async def do_join(request: fastapi.Request):
+    """A registration: makes a waiting account (approved_time NULL) and uses up the code."""
+    form = request.state.form
+    code = (form.get('code') or '').strip()
+    name = (form.get('name') or '').strip()
+    password = form.get('password') or ''
+    again = form.get('again') or ''
+
+    problem = deposits_auth.registration_problem(name, password, again, code)
+    if problem:
+        return _text_page('Join', f'<p class="bad">{_e(problem)}</p>'
+                         f'<p><a class="button" href="/join">Back</a></p>')
+
+    if not _name_ok(name):
+        return _text_page('Join', f'<p class="bad">Name: 1 to {MAX_NAME} characters, no control '
+                         f'characters.</p><p><a class="button" href="/join">Back</a></p>')
+
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        invite = deposits_auth.find_invitation(session, code) if code else None
+        if deposits_auth.registration_mode() == 'invite' and (
+                invite is None or deposits_auth.invitation_state(invite) != 'open'):
+            return _text_page('Join', '<p class="bad">That code cannot be used.</p>'
+                             '<p><a class="button" href="/join">Back</a></p>')
+
+        if invite is not None and invite.commander_name \
+                and invite.commander_name != name:
+            return _text_page('Join', '<p class="bad">That code is for another commander '
+                             'name.</p><p><a class="button" href="/join">Back</a></p>')
+
+        if _name_taken(session, name):
+            return _text_page('Join', '<p class="bad">That name is taken.</p>'
+                             '<p><a class="button" href="/join">Back</a></p>')
+
+        account = deposits_orm.Account(name=name, created_time=_now(),
+                                       password_hash=deposits_auth.hash_password(password),
+                                       approved_time=None, must_change_pw=False)
+        session.add(account)
+        session.flush()
+
+        if code:
+            deposits_auth.use_invitation(session, code, account.id)
+
+        deposits_util.audit(session, 'request.make', actor=name, subject=name,
+                            detail={'code': invite.id if invite is not None else None},
+                            client=request.client.host if request.client else None)
+        session.commit()
+
+    _log(f'registration of {name!r} waits for approval')
+
+    # The answer itself, not a redirect: the form was filled in here, the person sees the result.
+    return _text_page('Request sent', (
+        '<p class="good">Request sent.</p>'
+        '<p>An admin of this team server has to approve it before you can log in.</p>'
+        '<p><a class="button" href="/login">Back to the log in</a></p>'))
+
+
+# --- Requests: the registrations waiting for an admin --------------------------------------
+@app.get('/requests')
+def requests_page(done: str = '', error: str = ''):
+    """The registrations waiting for approval, oldest first."""
+    with deposits_orm.SessionFactory() as session:
+        waiting = session.scalars(sa.select(deposits_orm.Account)
+                                  .where(deposits_orm.Account.approved_time.is_(None),
+                                         deposits_orm.Account.name != deposits_orm.ACCOUNT_SYSTEM[1])
+                                  .order_by(deposits_orm.Account.id)).all()
+        codes = session.scalars(sa.select(deposits_orm.Invitation)
+                                .order_by(deposits_orm.Invitation.id.desc())).all()
+
+    lines = ''
+    for account in waiting:
+        lines += (f'<div class="box"><div class="head"><h2>{_e(account.name)}</h2>'
+                  f'<span class="dim">WAITING</span></div>'
+                  f'<p class="dim">Asked {account.created_time.strftime("%Y-%m-%d %H:%M") if account.created_time else ""}</p>'
+                  f'<div class="acts">'
+                  f'<form method="post" action="/requests/{account.id}/approve">'
+                  f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
+                  f'<button class="primary">Approve</button></form>'
+                  f'<form method="post" action="/requests/{account.id}/reject">'
+                  f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
+                  f'<button class="danger">Reject</button></form></div></div>')
+
+    code_lines = ''
+    for row in codes:
+        state = deposits_auth.invitation_state(row)
+        if state != 'open':
+            continue
+        code_lines += (f'<tr><td class="mono">{row.id}</td>'
+                       f'<td>{_e(row.commander_name or "any name")}</td>'
+                       f'<td class="dim">{_e(row.note or "")}</td>'
+                       f'<td><form method="post" action="/invitations/{row.id}/delete" class="inline">'
+                       f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
+                       f'<button class="danger">Delete</button></form></td></tr>')
+
+    said = {'approve': 'The account is in: it can log in now.',
+            'reject': 'The request is gone.'}.get(done, '') or error
+    if done:
+        _flash(said)
+    elif error:
+        _flash(error, bad=True)
+    open_codes = (f'<div class="scroll"><table><thead><tr><th>#</th><th>Name</th><th>Note</th>'
+                  f'<th></th></tr></thead><tbody>{code_lines}</tbody></table></div>'
+                  if code_lines else
+                  '<p class="dim">No open invitation code.</p>')
+
+    return _page('Requests', (
+        f'<h2>Waiting for approval</h2>'
+        f'{lines or "<p class=dim>Nobody is waiting.</p>"}'
+        f'<h2>Open invitation codes</h2>{open_codes}'
+        f'<p><a class="button" href="/invitations">Make a code</a></p>'), '/requests',
+        message=said or _pending_message())
+
+
+@app.post('/requests/{account_id}/approve')
+async def approve_request(request: fastapi.Request, account_id: int):
+    """Let the account in: it gets a commander name of its own and can log in."""
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        account = session.get(deposits_orm.Account, account_id)
+        if account is None:
+            raise fastapi.HTTPException(404)
+
+        account.approved_time = _now()
+        commander = session.scalar(sa.select(deposits_orm.Commander)
+                                   .where(deposits_orm.Commander.name == account.name))
+        if commander is None:
+            commander = deposits_util.add_commander(session, account.name)
+            commander.account_id, commander.is_main = account.id, True
+            commander.sharing_default = 'private'
+        else:
+            commander.account_id, commander.is_main = account.id, True
+            commander.deleted_time = None
+
+        deposits_util.audit(session, 'request.approve', actor=_admin.get() or 'main',
+                            subject=account.name, account_id=account.id)
+        session.commit()
+
+    _log(f'request of {account.name!r} approved')
+
+    return _back('/requests?done=approve')
+
+
+@app.post('/requests/{account_id}/reject')
+async def reject_request(request: fastapi.Request, account_id: int):
+    """Throw the request away: the login is deleted, the name stays free."""
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        account = session.get(deposits_orm.Account, account_id)
+        if account is None:
+            raise fastapi.HTTPException(404)
+
+        name = account.name
+        deposits_util.audit(session, 'request.reject', actor=_admin.get() or 'main',
+                            subject=name, account_id=account.id)
+        session.delete(account)
+        session.commit()
+
+    _log(f'request of {name!r} rejected')
+
+    return _back('/requests?done=reject')
+
+
+# --- Audit log ---------------------------------------------------------------------------
+def _audit_lines(session, action='', who='', limit=300):
+    """The newest log lines, narrowed by `action` (exact) and `who` (the actor)."""
+    query = sa.select(deposits_orm.Audit).order_by(deposits_orm.Audit.id.desc()).limit(limit)
+    if action:
+        query = query.where(deposits_orm.Audit.action == action)
+    if who:
+        query = query.where(deposits_orm.Audit.actor == who)
+
+    return session.scalars(query).all()
+
+
+@app.get('/audit')
+def audit_page(action: str = '', who: str = ''):
+    """The admin log: newest first, filtered by action or by actor. Append-only: the db itself
+    refuses to change or delete a line."""
+    action = action.strip()
+    who = who.strip()
+    with deposits_orm.SessionFactory() as session:
+        rows = _audit_lines(session, action, who)
+        actions = [name for (name,) in session.execute(
+            sa.select(deposits_orm.Audit.action).distinct()
+            .order_by(deposits_orm.Audit.action)).all()]
+        actors = [name for (name,) in session.execute(
+            sa.select(deposits_orm.Audit.actor).distinct()
+            .order_by(deposits_orm.Audit.actor)).all() if name]
+
+    lines = ''
+    for row in rows:
+        detail = row.detail or ''
+        if len(detail) > 80:
+            detail = detail[:77] + '...'
+        lines += (f'<tr><td class="dim">{row.time.strftime("%Y-%m-%d %H:%M:%S") if row.time else ""}</td>'
+                  f'<td><span class="mono">{_e(row.action)}</span></td>'
+                  f'<td>{_e(row.actor or "")}</td>'
+                  f'<td>{_e(row.subject or "")}</td>'
+                  f'<td class="dim">{_e(detail)}</td>'
+                  f'<td class="dim">{_e(row.client or "")}</td></tr>')
+
+    action_options = ''.join(
+        f'<option value="{_e(a)}"{" selected" if a == action else ""}>{_e(a)}</option>'
+        for a in actions)
+    actor_options = ''.join(
+        f'<option value="{_e(a)}"{" selected" if a == who else ""}>{_e(a)}</option>'
+        for a in actors)
+
+    return _page('Audit log', (
+        f'<p class="dim">The log is append-only: the database refuses to change or delete a line, '
+        f'also from outside this page. Newest first, {len(rows)} lines.</p>'
+        f'<form method="get" action="/audit" class="acts">'
+        f'<label class="dim" for="f-action">Action</label>'
+        f'<select id="f-action" name="action"><option value="">all</option>{action_options}</select>'
+        f'<label class="dim" for="f-who">Actor</label>'
+        f'<select id="f-who" name="who"><option value="">all</option>{actor_options}</select>'
+        f'<button>Filter</button>'
+        f'<a class="button" href="/audit">Clear</a></form>'
+        f'<div class="scroll"><table><thead><tr><th>Time (UTC)</th><th>Action</th><th>Actor</th>'
+        f'<th>Subject</th><th>Detail</th><th>From</th></tr></thead>'
+        f'<tbody>{lines or "<tr><td class=dim colspan=6>No line yet.</td></tr>"}'
+        f'</tbody></table></div>'), '/audit')
+
 # --- the commander's own pages ------------------------------------------------------------
 def _mine(request):
     """(account, commander) of this request's session, or (None, None) for the main login."""
@@ -1725,7 +2126,7 @@ def my_profile(request: fastapi.Request, done: str = '', error: str = ''):
         f'</label><label><b>New name</b>'
         f'<input name="to" maxlength="{MAX_NAME}" required></label>'
         f'<button class="primary">Rename</button></form></section>'),
-        '/me', admin=False, message=message)
+        '/me', admin=False, message=message or _pending_message())
 
 
 @app.post('/me/key/show')
