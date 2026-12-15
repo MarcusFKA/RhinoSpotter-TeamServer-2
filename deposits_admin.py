@@ -15,6 +15,7 @@ import ipaddress
 import logging
 import math
 import os
+import secrets
 import socket
 import threading
 import unicodedata
@@ -143,6 +144,8 @@ section { display: flex; flex-direction: column; gap: 12px; }
 .label { font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
 .big { font: 600 32px/1.1 var(--mono); } .mono, code { font-family: var(--mono); }
 .dim { color: var(--dim); }
+.who { margin: 10px 0 0; font-size: 12px; line-height: 1.5; }
+.who b { display: inline; }
 .note { padding: 10px 16px; border: 1px solid var(--okbg); background: #16241c;
   color: var(--ok); font-weight: 600; }
 .box { background: var(--panel); border: 1px solid var(--line); padding: 16px;
@@ -426,7 +429,16 @@ async def guard(request, call_next):
         async with _upload_slot:
             response = await call_next(request)
     elif is_open or who is not None:
-        response = await call_next(request)
+        # A password an admin set for the account has to be replaced first: only the password
+        # page, the way out and the login stay open until then.
+        if who and path not in ('/me/password', '/logout'):
+            account = deposits_login.account_of(request)
+            if account is not None and account.must_change_pw:
+                response = _back('/me/password')
+            else:
+                response = await call_next(request)
+        else:
+            response = await call_next(request)
     else:
         response = _back('/login')
 
@@ -439,13 +451,13 @@ async def guard(request, call_next):
 
 def _log(message):
     """INFO line of a change, with the name of the admin unless it is the main login."""
-    who = _admin.get()
+    who = _admin.get(None)
     logger.info(f'admin{f" {who!r}" if who else ""}: {message}')
 
 
 def _main_login():
     """Dependency: 403 unless the main login sends the request."""
-    if _admin.get() != '':
+    if _admin.get(None) != '':
         raise fastapi.HTTPException(403, 'Only the main login (ADMIN_PASSWORD) can do this.')
 
 
@@ -492,11 +504,32 @@ def _nav(admin=True):
     return NAV if admin else NAV_COMMANDER
 
 
-def _page(title, body, here='', admin=True, message=''):
+def _who_box():
+    """The side bar's "Logged in as" line: who sends this page, and with which rights."""
+    who = _admin.get(None)
+    if who is None:
+        return ''
+
+    if who == '':
+        name, rights = deposits_orm.ACCOUNT_SYSTEM[1], 'main admin'
+
+        return (f'<div class="who"><span class="dim">Logged in as</span> <b>{_e(name)}</b> '
+                f'<span class="dim">{_e(rights)}</span></div>')
+
+    commander = deposits_login.commander_of_by_name(who)
+    rights = 'admin' if commander is not None and commander.role is not None \
+        and commander.role.name == 'admin' else 'commander'
+
+    return (f'<div class="who"><span class="dim">Logged in as</span> <b>{_e(who)}</b> '
+            f'<span class="dim">{_e(rights)}</span></div>')
+
+
+def _page(title, body, here='', admin=True, message='', status_code=200):
     """Whole page: side bar with `_nav(admin)` (`here` = the href marked current), `title` as h1,
     `message` above the body, then `body`."""
     links = ''.join(f'<a href="{href}"{" class=on" if href == here else ""}>{label}</a>'
                     for href, label in _nav(admin))
+    who = _who_box()
     if not message:
         message = _pending_message()
     said = f'<p class="note">{_e(message)}</p>' if message else ''
@@ -505,9 +538,9 @@ def _page(title, body, here='', admin=True, message=''):
         f'<div class="shell"><aside class="side"><div class="brand">{LOGO}'
         f'<div><b>RHINOSPOTTER</b>'
         f'<span>team server {_e(deposits_update.VERSION)}</span></div></div>'
-        f'<nav aria-label="Sections">{links}</nav>'
+        f'<nav aria-label="Sections">{links}</nav>{who}'
         f'<form class="out" method="post" action="/logout"><button>Log out</button></form></aside>'
-        f'<main><h1>{_e(title)}</h1>{said}{body}</main></div>'))
+        f'<main><h1>{_e(title)}</h1>{said}{body}</main></div>'), status_code)
 
 
 # --- Bausteine, die die Discord-UI mitbringt: hier auf das abgebildet, was diese Fassung hat.
@@ -623,7 +656,7 @@ def _commander_card(c, spotted, now, login, link_end, here_only):
     is_admin = c.role.name == 'admin'
     other_role = 'user' if is_admin else 'admin'
     role_button = 'Make user' if is_admin else 'Make admin'
-    main = _admin.get() == ''
+    main = _admin.get(None) == ''
     state = f'<div class="dim">{_login_state(login, now)}</div>' if is_admin else ''
 
     waiting = ''
@@ -707,12 +740,17 @@ def _crew(session):
 
 def _login_page(message='', status=200):
     named = deposits_login.has_named()
-    # The name field stays on the page even when no commander can log in yet: with a name typed
-    # the login reads it, without one it is the main login.
-    name = ('<label for="name">Commander name</label>'
-            '<input id="name" name="name" autocomplete="username">'
-            '<p class="dim">Main admin: leave this empty.</p>')
+    name = ''
+    if named:
+        name = ('<label for="name">Commander name</label>'
+                '<input id="name" name="name" autocomplete="username" autofocus>'
+                '<p class="dim">Main admin: leave this empty.</p>')
     whose = '' if named else '<p class="dim">ADMIN_PASSWORD in .env on the server.</p>'
+    # While the team takes registrations, the way in for a new commander is on the page.
+    join = ''
+    if deposits_auth.registration_mode() in ('invite', 'open'):
+        join = ('<p class="dim">No login yet? <a href="/join">Join the team</a> - a code from '
+                'an admin, or a name of your own.</p>')
 
     return _html('Admin login', (
         f'<main class="panel login"><h1>Admin login</h1>'
@@ -723,7 +761,7 @@ def _login_page(message='', status=200):
         f'autocomplete="current-password" required{"" if named else " autofocus"}>{whose}'
         f'<button class="primary">Log in</button></form>'
         f'<p class="dim">You stay logged in for {deposits_login.SESSION_S // 3600} hours on this '
-        f'device. New admin: ask the main admin for a login link.</p></main>'), status)
+        f'device. New admin: ask the main admin for a login link.</p>{join}</main>'), status)
 
 
 def _code_page(message='', status=200):
@@ -745,8 +783,14 @@ def _with_cookie(request, response, name, token, seconds):
 
 
 def _logged_in(request, token):
-    """To the control room, with the session cookie."""
-    response = _with_cookie(request, _back(), deposits_login.COOKIE, token,
+    """To the control room, with the session cookie. An account whose password an admin set goes
+    to the password page first: nothing else of the UI opens for it."""
+    account = deposits_login.account_of(request)
+    if account is None:
+        account = deposits_login.account_by_token(token)
+    target = '/me/password' if account is not None and account.must_change_pw else '/'
+
+    response = _with_cookie(request, _back(target), deposits_login.COOKIE, token,
                             deposits_login.SESSION_S)
     response.delete_cookie(deposits_login.CODE_COOKIE)
 
@@ -783,6 +827,8 @@ def login_page():
 async def login(request: fastapi.Request):
     # Fields from the body the guard read once (a second `await request.form()` is refused).
     form = request.state.form
+    # The form sends the name only when someone may log in with one; a name in the body still
+    # counts (a script, an old page).
     try:
         cookie, token = deposits_login.log_in(request, form.get('name', ''),
                                              form.get('password', ''))
@@ -840,6 +886,10 @@ def _migration_section():
 
 @app.get('/')
 def home():
+    # A commander's own page is /deposits; the control room belongs to the admins.
+    if _admin.get(None) not in ('', None):
+        return _back('/deposits')
+
     with deposits_orm.SessionFactory() as session:
         live, deleted, newest = _home_counts(session)
         commanders, _, _ = _crew(session)
@@ -864,11 +914,11 @@ def home():
         last = '<span class="bad">none yet</span>'
 
     backup_now = ''
-    if _admin.get() == '':
+    if _admin.get(None) == '':
         backup_now = ('<form method="post" action="/backup">'
                       '<button class="ghost">Back up now</button></form>')
 
-    migration = _migration_section() if _admin.get() == '' else ''
+    migration = _migration_section() if _admin.get(None) == '' else ''
     deposit_counts = (f'<span class="big" id="live">{live}</span>'
                       f'<span class="dim" id="deleted">{deleted} deleted</span>')
 
@@ -1264,9 +1314,23 @@ def _link(request, path):
 
 
 # --- Accounts and the commander's own pages ------------------------------------------------
+def _may_admin():
+    """Whether this request may open the admin pages: the main login, or a commander whose
+    role is admin."""
+    who = _admin.get(None)
+    if who is None:
+        return False
+    if who == '':
+        return True
+
+    commander = deposits_login.commander_of_by_name(who)
+
+    return commander is not None and commander.role is not None and commander.role.name == 'admin'
+
+
 def _is_main():
     """Whether the request comes from the main login (ADMIN_PASSWORD, the account "--")."""
-    return _admin.get() == ''
+    return _admin.get(None) == ''
 
 
 def _flash(text, bad=False):
@@ -1332,7 +1396,7 @@ def _account_state(account):
 def accounts_page(done: str = '', error: str = ''):
     """Every login of this server: its names, its state, and the way to delete it."""
     if not _is_main():
-        return _not_allowed(_admin.get())
+        return _not_allowed(_admin.get(None))
 
     with deposits_orm.SessionFactory() as session:
         rows = _account_rows(session)
@@ -1380,10 +1444,10 @@ async def delete_account(request: fastapi.Request, account_id: int):
     """Delete a login: its sessions end, the names stay (with their spots)."""
     confirm = request.state.form.get('confirm', '')
     if not _is_main():
-        return _not_allowed(_admin.get())
+        return _not_allowed(_admin.get(None))
 
     if account_id == deposits_orm.ACCOUNT_SYSTEM[0]:
-        return _not_allowed(_admin.get())
+        return _not_allowed(_admin.get(None))
 
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         account = session.get(deposits_orm.Account, account_id)
@@ -1401,7 +1465,7 @@ async def delete_account(request: fastapi.Request, account_id: int):
                         .values(account_id=None))
         session.execute(sa.delete(deposits_orm.Session)
                         .where(deposits_orm.Session.account_id == account.id))
-        deposits_util.audit(session, 'account.delete', actor=_admin.get() or 'main',
+        deposits_util.audit(session, 'account.delete', actor=_admin.get(None) or 'main',
                             subject=name, account_id=account.id)
         session.delete(account)
         session.commit()
@@ -1566,7 +1630,7 @@ async def add_group(request: fastapi.Request):
         group.owner_id = commander.id
         session.add(deposits_orm.GroupMember(group_id=group.id, commander_id=commander.id,
                                             role='owner', added_time=_now()))
-        deposits_util.audit(session, 'group.add', actor=_admin.get() or 'main', subject=name,
+        deposits_util.audit(session, 'group.add', actor=_admin.get(None) or 'main', subject=name,
                             detail={'owner': commander.name})
         session.commit()
 
@@ -1603,7 +1667,7 @@ async def add_member(request: fastapi.Request, group_id: int):
         session.add(deposits_orm.GroupMember(group_id=group.id, commander_id=row.id,
                                             role=role if role in deposits_discord.GROUP_ROLES
                                             else 'member', added_time=_now()))
-        deposits_util.audit(session, 'group.member', actor=_admin.get() or 'main',
+        deposits_util.audit(session, 'group.member', actor=_admin.get(None) or 'main',
                             subject=row.name, detail={'group': group.name, 'role': role})
         session.commit()
 
@@ -1633,7 +1697,7 @@ async def set_member_role(request: fastapi.Request, group_id: int):
                                                               'group.'))
 
         member.role = role
-        deposits_util.audit(session, 'group.role', actor=_admin.get() or 'main',
+        deposits_util.audit(session, 'group.role', actor=_admin.get(None) or 'main',
                             subject=commander.strip(), detail={'group': group_id, 'role': role})
         session.commit()
 
@@ -1656,7 +1720,7 @@ async def remove_member(request: fastapi.Request, group_id: int):
                                                               'group.'))
 
         session.delete(member)
-        deposits_util.audit(session, 'group.remove', actor=_admin.get() or 'main',
+        deposits_util.audit(session, 'group.remove', actor=_admin.get(None) or 'main',
                             subject=commander.strip(), detail={'group': group_id})
         session.commit()
 
@@ -1681,7 +1745,7 @@ async def delete_group(request: fastapi.Request, group_id: int):
                         .where(deposits_orm.GroupMember.group_id == group.id))
         session.execute(sa.delete(deposits_orm.GroupWebhook)
                         .where(deposits_orm.GroupWebhook.group_id == group.id))
-        deposits_util.audit(session, 'group.delete', actor=_admin.get() or 'main', subject=name)
+        deposits_util.audit(session, 'group.delete', actor=_admin.get(None) or 'main', subject=name)
         session.delete(group)
         session.commit()
 
@@ -1763,21 +1827,25 @@ async def make_invitation(request: fastapi.Request):
     name = (form.get('name') or '').strip() or None
     group_id = (form.get('group_id') or '').strip()
 
-    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
-        if name is not None:
-            if not _name_ok(name):
-                return _page('Invitations', '<p class="bad">That name cannot be used.</p>',
-                             '/invitations')
+    if name is not None:
+        if not _name_ok(name):
+            return _page('Invitations', '<p class="bad">That name cannot be used.</p>',
+                         '/invitations')
+        with deposits_orm.SessionFactory() as session:
             if _name_taken(session, name):
-                return fastapi.responses.HTMLResponse(
-                    '<!DOCTYPE html><html><body><p>There is already a name of that name: a code '
-                    'is for a new commander name.</p></body></html>', 400)
+                return _page('Invitations', (
+                    '<section class="box"><p class="bad">There is already a name of that name '
+                    '(a commander or a login): a code is for a new commander name.</p>'
+                    '<p><a class="button" href="/invitations">Back</a></p></section>'),
+                    '/invitations', status_code=400)
+
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
 
         group = session.get(deposits_orm.Group, int(group_id)) if group_id.isdigit() else None
         row, code = deposits_auth.new_invitation(
             session, group_id=group.id if group is not None else None, note=note,
-            created_by=_admin.get() or 'main', commander_name=name)
-        deposits_util.audit(session, 'invitation.make', actor=_admin.get() or 'main',
+            created_by=_admin.get(None) or 'main', commander_name=name)
+        deposits_util.audit(session, 'invitation.make', actor=_admin.get(None) or 'main',
                             subject=name, detail={'note': note, 'id': row.id})
         session.commit()
 
@@ -1795,7 +1863,7 @@ async def delete_invitation(request: fastapi.Request, invite_id: int):
         if row is None:
             raise fastapi.HTTPException(404)
         session.delete(row)
-        deposits_util.audit(session, 'invitation.delete', actor=_admin.get() or 'main',
+        deposits_util.audit(session, 'invitation.delete', actor=_admin.get(None) or 'main',
                             subject=row.commander_name, detail={'id': invite_id})
         session.commit()
 
@@ -1903,6 +1971,8 @@ async def do_join(request: fastapi.Request):
 @app.get('/requests')
 def requests_page(done: str = '', error: str = ''):
     """The registrations waiting for approval, oldest first."""
+    if not _may_admin():
+        return _not_allowed(_admin.get(None))
     with deposits_orm.SessionFactory() as session:
         waiting = session.scalars(sa.select(deposits_orm.Account)
                                   .where(deposits_orm.Account.approved_time.is_(None),
@@ -1974,7 +2044,7 @@ async def approve_request(request: fastapi.Request, account_id: int):
             commander.account_id, commander.is_main = account.id, True
             commander.deleted_time = None
 
-        deposits_util.audit(session, 'request.approve', actor=_admin.get() or 'main',
+        deposits_util.audit(session, 'request.approve', actor=_admin.get(None) or 'main',
                             subject=account.name, account_id=account.id)
         session.commit()
 
@@ -1992,7 +2062,7 @@ async def reject_request(request: fastapi.Request, account_id: int):
             raise fastapi.HTTPException(404)
 
         name = account.name
-        deposits_util.audit(session, 'request.reject', actor=_admin.get() or 'main',
+        deposits_util.audit(session, 'request.reject', actor=_admin.get(None) or 'main',
                             subject=name, account_id=account.id)
         session.delete(account)
         session.commit()
@@ -2003,6 +2073,13 @@ async def reject_request(request: fastapi.Request, account_id: int):
 
 
 # --- Audit log ---------------------------------------------------------------------------
+# The actions this code writes (the audit log's filter offers them all).
+AUDIT_ACTIONS = ('account.delete', 'commander.add', 'commander.delete', 'commander.rename',
+                 'commander.role', 'group.add', 'group.delete', 'group.member', 'group.remove',
+                 'group.role', 'invitation.delete', 'invitation.make', 'key.new', 'key.show',
+                 'login', 'logout', 'password.change', 'request.approve', 'request.make',
+                 'request.reject', 'blacklist.add', 'blacklist.remove', 'webhook.add',
+                 'webhook.remove')
 def _audit_lines(session, action='', who='', limit=300):
     """The newest log lines, narrowed by `action` (exact) and `who` (the actor)."""
     query = sa.select(deposits_orm.Audit).order_by(deposits_orm.Audit.id.desc()).limit(limit)
@@ -2018,6 +2095,9 @@ def _audit_lines(session, action='', who='', limit=300):
 def audit_page(action: str = '', who: str = ''):
     """The admin log: newest first, filtered by action or by actor. Append-only: the db itself
     refuses to change or delete a line."""
+    if not _may_admin():
+        return _not_allowed(_admin.get(None))
+
     action = action.strip()
     who = who.strip()
     with deposits_orm.SessionFactory() as session:
@@ -2041,6 +2121,12 @@ def audit_page(action: str = '', who: str = ''):
                   f'<td class="dim">{_e(detail)}</td>'
                   f'<td class="dim">{_e(row.client or "")}</td></tr>')
 
+    # Every action the code writes, whether this log has a line of it yet or not: the list is the
+    # one to filter by.
+    for known in AUDIT_ACTIONS:
+        if known not in actions:
+            actions.append(known)
+    actions.sort()
     action_options = ''.join(
         f'<option value="{_e(a)}"{" selected" if a == action else ""}>{_e(a)}</option>'
         for a in actions)
@@ -2108,7 +2194,7 @@ def my_profile(request: fastapi.Request, done: str = '', error: str = ''):
         f'<option value="{_e(c.name)}">{_e(c.name)}</option>' for c in names)
 
     message = {'first': 'Your own password is set.',
-               'rename': 'The name is changed: the key and the spots stay.',
+               'rename': 'Renamed: the key and the spots stay with the name.',
                'key': 'A new access key is made: the old one stops working at once.'}.get(done, '')
     if error:
         message = error
@@ -2122,22 +2208,28 @@ def my_profile(request: fastapi.Request, done: str = '', error: str = ''):
         f'<a href="/me/password">Change the password</a></p>'
         f'<form method="post" action="/me/rename"><h2>Rename a name</h2>'
         f'<input type="hidden" name="csrf" value="{_e(deposits_login.csrf_of(request))}">'
-        f'<label><b>Name</b><select name="from" aria-label="Name to rename">{rename}</select>'
+        f'<label><b>Name</b><select name="commander" aria-label="Name to rename">{rename}</select>'
         f'</label><label><b>New name</b>'
         f'<input name="to" maxlength="{MAX_NAME}" required></label>'
-        f'<button class="primary">Rename</button></form></section>'),
+        f'<button class="primary">Rename</button></form>'
+        f'<form method="post" action="/me/key"><h2>A new access key</h2>'
+        f'<input type="hidden" name="csrf" value="{_e(deposits_login.csrf_of(request))}">'
+        f'<label><b>Name</b><select name="commander" aria-label="Name for the new key">'
+        f'{rename}</select></label>'
+        f'<p class="dim">The old key stops working at once: put the new one into EDMC.</p>'
+        f'<button class="primary">Make a new key</button></form></section>'),
         '/me', admin=False, message=message or _pending_message())
 
 
-@app.post('/me/key/show')
-async def my_key_show(request: fastapi.Request):
+@app.post('/me/key')
+async def my_key_new(request: fastapi.Request):
+    """A new access key for one of the account's own names: the old one stops working at once."""
     commander = request.state.form.get('commander', '')
-    """The whole access key of one of the account's own names (counted in the audit log)."""
     account, mine = _mine(request)
     if account is None or not deposits_login.csrf_ok(request, request.state.form.get('csrf', '')):
         return _back('/login')
 
-    with deposits_orm.SessionFactory() as session:
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         row = session.scalar(sa.select(deposits_orm.Commander)
                              .where(deposits_orm.Commander.name == commander.strip(),
                                     deposits_orm.Commander.account_id == account.id,
@@ -2146,15 +2238,58 @@ async def my_key_show(request: fastapi.Request):
             return _page('My profile', '<p class="bad">That is not one of your names.</p>',
                          '/me', admin=False)
 
+        row.access_key = secrets.token_hex(32)
         key = row.access_key
-        deposits_util.audit(session, 'key.show', account_id=account.id, actor=account.name,
+        deposits_util.audit(session, 'key.new', account_id=account.id, actor=account.name,
+                            subject=row.name, commander_id=row.id,
+                            client=deposits_login.address(request))
+        session.commit()
+
+    _log(f'new access key for {commander.strip()!r}')
+
+    return _page('My profile', (
+        f'<section class="box"><h2>New access key of {_e(commander.strip())}</h2>'
+        f'<p class="key"><code>{_e(key)}</code></p>'
+        f'<p class="dim">The old key stopped working. Put this one into EDMC.</p>'
+        f'<p><a class="button" href="/me">Back</a></p></section>'), '/me', admin=False,
+        message='A new access key is made: the old one stops working at once.')
+
+
+@app.post('/me/key/show')
+async def my_key_show(request: fastapi.Request):
+    """The whole access key of one of the account's own names (counted in the audit log)."""
+    commander = request.state.form.get('commander', '')
+    account, mine = _mine(request)
+    # The main login has no account and no CSRF token of its own: it is an admin's page.
+    if not _admin.get(None) == '' and (account is None or not deposits_login.csrf_ok(
+            request, request.state.form.get('csrf', ''))):
+        return _back('/login')
+
+    with deposits_orm.SessionFactory() as session:
+        statement = sa.select(deposits_orm.Commander).where(
+            deposits_orm.Commander.name == commander.strip(),
+            deposits_orm.Commander.deleted_time.is_(None))
+        # A profile shows its own names only; the main login has none of its own (it names no
+        # account, so nothing is its to show).
+        statement = statement.where(deposits_orm.Commander.account_id ==
+                                    (account.id if account is not None else -1))
+        row = session.scalar(statement)
+        if row is None:
+            return _page('My profile', '<p class="bad">That is not one of your names.</p>',
+                         '/me', admin=False)
+
+        key = row.access_key
+        deposits_util.audit(session, 'key.show',
+                            account_id=account.id if account is not None else None,
+                            actor=account.name if account is not None
+                            else deposits_orm.ACCOUNT_SYSTEM[1],
                             subject=row.name, commander_id=row.id,
                             client=deposits_login.address(request))
         session.commit()
 
     return _page('My profile', (
         f'<section class="box"><h2>Access key of {_e(commander.strip())}</h2>'
-        f'<p class="mono clip">{_e(key)}</p>'
+        f'<p class="key"><code>{_e(key)}</code></p>'
         f'<p class="dim">This is in the audit log now.</p>'
         f'<p><a class="button" href="/me">Back</a></p></section>'), '/me', admin=False)
 
@@ -2186,7 +2321,7 @@ def my_password(request: fastapi.Request, error: str = ''):
 
 
 @app.post('/me/password')
-def my_password_save(request: fastapi.Request):
+async def my_password_save(request: fastapi.Request):
     """Store the new password; every other session of the account ends."""
     account, commander = _mine(request)
     if account is None or commander is None:
@@ -2246,7 +2381,7 @@ def my_rename(request: fastapi.Request):
         return _page('My profile', '<p class="bad">Refused: the form is stale or not from this '
                      'session. Reload the page.</p>', '/me', admin=False)
 
-    old = form.get('from', '').strip()
+    old = (form.get('commander') or form.get('from') or '').strip()
     new = form.get('to', '').strip()
 
     if not _name_ok(new):
@@ -2571,7 +2706,7 @@ def find(q: str = '', commander: str = '', state: str = '', since: str = '',
 <p class="dim">{counts}. Click a system to open it; a search opens them all.
 A deleted deposit leaves the team download and a resend does not bring it back; teammates who have
 it keep it. Undo: restore a backup.</p>{capped}{bulk}<div class="panel">{lines}</div>""",
-                 '/deposits')
+                 '/deposits', admin=_admin.get(None) == '')
 
 
 @app.post('/deposits/{deposit_id}/delete')

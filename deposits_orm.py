@@ -289,6 +289,23 @@ class DiscordRoleMap(Declarative_Base):
     created_time:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
 
 
+# The audit log is append-only in the database itself: these two triggers refuse every change
+# and every delete, whatever writes them (the app, a script, sqlite3). They are made with the
+# table, so a fresh install is as strict as the production database.
+AUDIT_TRIGGERS = (
+    """CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit
+       BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END""",
+    """CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit
+       BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END""",
+)
+
+
+def make_audit_triggers(connection):
+    """The append-only triggers of the audit log (safe on a database that has them)."""
+    for statement in AUDIT_TRIGGERS:
+        connection.execute(sqlalchemy.text(statement))
+
+
 class Audit(Declarative_Base):
     """The admin log, append-only (a trigger refuses changes; docs/code.md)."""
     __tablename__ = "audit"
@@ -545,10 +562,19 @@ LOOKUPS = ((Amount, ('Depleted', 'Low', 'Medium', 'High')),
 
 ### FUNCTIONS ###
 
+def ensure_schema():
+    """What an existing database needs on every start: the audit log's append-only triggers
+    (a database made before they were part of create_tables gets them here). Nothing is dropped."""
+    with engine.begin() as connection:
+        make_audit_triggers(connection)
+
+
 def create_tables():
     """Create every table and fill the lookup tables. Drops existing tables first."""
     Declarative_Base.metadata.drop_all(engine)
     Declarative_Base.metadata.create_all(engine)
+    with engine.begin() as connection:
+        make_audit_triggers(connection)
 
     with SessionFactory() as session:
         for model, names in LOOKUPS:

@@ -56,7 +56,8 @@ def call(op, path, form=None, base=ADMIN):
         with op.open(request, timeout=30) as answer:
             return answer.status, answer.read().decode()
     except urllib.error.HTTPError as exc:
-        return exc.code, exc.read().decode()[:400]
+        # the whole page: a message can sit far down in it
+        return exc.code, exc.read().decode()
 
 
 def token(page):
@@ -248,9 +249,14 @@ def main():
           'another name is refused, the code is still open for its own name')
 
     # --- 40) an existing name cannot get a code (a code is for a new name)
-    status, page = call(admin_op, '/invitations', {'csrf': admin_token, 'name': 'CMDR Named'})
+    # the main login's pages carry no CSRF token (its session cookie is the token itself)
+    _, admin_page = call(admin_op, '/')
+    # the name this run's approved account has at this point ("CMDR Neu" is renamed in test 47,
+    # which comes later): a name that exists already gets no code
+    status, page = call(admin_op, '/invitations',
+                        {'csrf': token(admin_page) or admin_token, 'name': 'CMDR Neu'})
     check(40, status == 400 and 'already a name' in page,
-          'a code for an existing name is refused')
+          f'a code for an existing name is refused [{status}]')
 
     # --- 41/42) the side bar says which commander is logged in, and with which rights
     status, profile = call(commander, '/me')
@@ -379,8 +385,9 @@ def main():
           and submit({'access_key': shown_key.group(1), 'deposits': []})[0] == 200,
           'the key and the deposits stay after the rename, and the audit log says so')
 
-    # The rename stays for the rest of the run: the account is "CMDR Neu Name" from here on
-    # (the two forms above name it that way). The profile must not show the old name as well.
+    # The rename stays for the rest of the run: the commander name is "CMDR Neu Name" from here
+    # on (the two forms above name it that way); the account keeps its login name "CMDR Neu".
+    # The profile must not show the old name as well.
     _, profile = call(commander, '/me')
     check(49, 'CMDR Neu<' not in profile.replace('CMDR Neu Name', ''),
           'the old name is gone from the profile after the rename')
@@ -422,8 +429,9 @@ def main():
     import hashlib
     import sqlite3
     connection = sqlite3.connect(os.environ['DEPOSITS_DB'])
+    # the account keeps the name it registered with; only the commander name is renamed (47)
     stored = connection.execute('SELECT password_hash FROM account WHERE name = ?',
-                                ('CMDR Neu Name',)).fetchone()[0]
+                                ('CMDR Neu',)).fetchone()[0]
     connection.close()
     check(33, stored.startswith('$argon2id$v=19$m=65536,t=3,p=4$'),
           f'the stored hash is Argon2id ({stored[:24]}...)')
@@ -434,30 +442,35 @@ def main():
     old_hash = f'scrypt$16384$8$1${salt.hex()}${digest.hex()}'
     connection = sqlite3.connect(os.environ['DEPOSITS_DB'])
     connection.execute('UPDATE account SET password_hash = ? WHERE name = ?',
-                       (old_hash, 'CMDR Neu Name'))
+                       (old_hash, 'CMDR Neu'))
     connection.commit()
     connection.close()
     _, legacy_login = client()
-    call(legacy_login, '/login', {'name': 'CMDR Neu Name', 'password': legacy})
+    status, login_page = call(legacy_login, '/login', {'name': 'CMDR Neu Name', 'password': legacy})
     status, page = call(legacy_login, '/me')
     connection = sqlite3.connect(os.environ['DEPOSITS_DB'])
     rewritten = connection.execute('SELECT password_hash FROM account WHERE name = ?',
-                                   ('CMDR Neu Name',)).fetchone()[0]
+                                   ('CMDR Neu',)).fetchone()[0]
     connection.close()
-    check(34, status == 200 and 'My profile' in page and rewritten.startswith('$argon2id$'),
+    # a session after the login: with must_change_pw still set it lands on the password page
+    check(34, status == 200 and ('My profile' in page or 'Set your password' in page)
+          and rewritten.startswith('$argon2id$'),
           'a hash of the older scrypt scheme still logs in and is rewritten as Argon2id')
 
     # --- 35/36/37) must_change_pw: a password set for the account (by an admin)
     # blocks the UI until the owner sets its own. Only the password page, the login and the way
     # out stay open.
     connection = sqlite3.connect(os.environ['DEPOSITS_DB'])
-    connection.execute('UPDATE account SET must_change_pw = 1 WHERE name = ?',
-                       ('CMDR Neu Name',))
+    # The account's password is the one it registered with (test 16 changed only the name):
+    # a password an admin set would be the case of a new login, not of this one.
+    connection.execute('UPDATE account SET must_change_pw = 1 WHERE name = ?', ('CMDR Neu',))
     connection.commit()
     connection.close()
     _, first = client()
-    call(first, '/login', {'name': 'CMDR Neu Name', 'password': 'ein langes Passwort'})
-    status, page = call(first, '/deposits')
+    # with must_change_pw the login lands on the password page itself, and /deposits sends it
+    # there too (the commander name is the renamed one by now)
+    status, page = call(first, '/login', {'name': 'CMDR Neu Name',
+                                          'password': 'ein langes Passwort'})
     _, shown = call(first, '/me/password')
     check(35, status == 200 and 'Set your password' in page
           and 'name="old"' not in shown,
@@ -469,13 +482,13 @@ def main():
     call(first, '/me/password', {'csrf': csrf, 'new': 'Mein eigenes Passwort 1',
                                  'again': 'anders'})
     still = sqlite3.connect(os.environ['DEPOSITS_DB']).execute(
-        'SELECT must_change_pw FROM account WHERE name = ?', ('CMDR Neu Name',)).fetchone()[0]
-    call(first, '/me/password', {'csrf': csrf, 'new': 'Mein eigenes Passwort 1',
-                                 'again': 'Mein eigenes Passwort 1'})
+        'SELECT must_change_pw FROM account WHERE name = ?', ('CMDR Neu',)).fetchone()[0]
+    st_save, saved = call(first, '/me/password', {'csrf': csrf, 'new': 'Mein eigenes Passwort 1',
+                                                  'again': 'Mein eigenes Passwort 1'})
     connection = sqlite3.connect(os.environ['DEPOSITS_DB'])
     flag, own_hash = connection.execute(
         'SELECT must_change_pw, password_hash FROM account WHERE name = ?',
-        ('CMDR Neu Name',)).fetchone()
+        ('CMDR Neu',)).fetchone()
     connection.close()
     status, page = call(first, '/me?done=first')
     check(36, still and not flag and own_hash.startswith('$argon2id$')

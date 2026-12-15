@@ -285,7 +285,21 @@ def _password_ok(commander, name, password):
         hash_password(password[:MAX_PASSWORD + 1])
         return False
 
-    return deposits_auth.verify_password(stored, password)
+    if not deposits_auth.verify_password(stored, password):
+        return False
+
+    # A hash of an older scheme (the scrypt one of 2.0.x) is rewritten as Argon2id: the login is
+    # the only moment the password is there to hash.
+    if not deposits_auth.needs_rehash(stored):
+        return True
+
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        account = session.get(deposits_orm.Account, commander.account_id)
+        if account is not None:
+            account.password_hash = deposits_auth.hash_password(password)
+            session.commit()
+
+    return True
 
 
 def _account_hash(commander):
@@ -325,9 +339,15 @@ def _open(commander):
         session.execute(sa.delete(deposits_orm.Session)
                         .where(deposits_orm.Session.seen_time < now - datetime.timedelta(seconds=SESSION_S)))
         session.add(deposits_orm.Session(token_hash=_sha(token).hexdigest(), account_id=account_id,
-                                         csrf_hash=_sha(_csrf_token(token)).hexdigest(),
+                                         csrf_hash=_sha(token).hexdigest(),
                                          commander_id=commander.id if commander else None,
                                          created_time=now, seen_time=now))
+        # The log says who came in (the audit's own line, also for the main login).
+        deposits_util.audit(session, 'login', account_id=account_id,
+                            actor=commander.name if commander is not None
+                            else deposits_orm.ACCOUNT_SYSTEM[1],
+                            subject=commander.name if commander is not None else None,
+                            now=now)
         session.commit()
 
     return token
@@ -474,12 +494,6 @@ def logged_in(request):
             db.commit()
             return None
 
-        # The admin pages are the admins' and the main login's: a commander (role user) has its
-        # own pages only (deposits, profile, password, its groups' webhooks).
-        if commander.role is None or commander.role.name != 'admin':
-            db.commit()
-            return None
-
         db.commit()
         return commander.name
 
@@ -488,6 +502,20 @@ def log_out(request):
     """End the session of this request."""
     _close(_sha(request.cookies.get(COOKIE, '')).hexdigest())
     logger.info(f'admin: logout from {address(request)}')
+
+
+def account_by_token(token):
+    """The Account of a session token just made (the cookie is not in the request yet), or None."""
+    if not token:
+        return None
+
+    with deposits_orm.SessionFactory() as session:
+        row = session.scalar(sa.select(deposits_orm.Session)
+                             .where(deposits_orm.Session.token_hash == _sha(token).hexdigest()))
+        if row is None or row.account_id is None:
+            return None
+
+        return session.get(deposits_orm.Account, row.account_id)
 
 
 def account_of(request):
@@ -508,6 +536,16 @@ def account_of(request):
     return account
 
 
+def commander_of_by_name(name):
+    """The Commander row of `name`, or None: for the side bar's rights line."""
+    if not name:
+        return None
+
+    with deposits_orm.SessionFactory() as session:
+        return session.scalar(sa.select(deposits_orm.Commander)
+                              .where(deposits_orm.Commander.name == name))
+
+
 def commander_of(request):
     """The Commander the session sends the request with, or None."""
     token = request.cookies.get(COOKIE, '')
@@ -523,12 +561,6 @@ def commander_of(request):
         return session.get(deposits_orm.Commander, row.commander_id)
 
 
-def _csrf_token(token):
-    """The CSRF token of the session opened with cookie `token`: derived from it, so the table
-    only holds the hash and nothing has to be handed around at login."""
-    return hmac.new(b'csrf', token.encode(), hashlib.sha256).hexdigest()
-
-
 def csrf_of(request):
     """The CSRF token of the session that sends the request ('' without a session)."""
     token = request.cookies.get(COOKIE, '')
@@ -541,18 +573,23 @@ def csrf_of(request):
         if row is None:
             return ''
 
-        wanted = _sha(_csrf_token(token)).hexdigest()
-        if not row.csrf_hash or not secrets.compare_digest(wanted, row.csrf_hash):
-            return ''
-
-    return _csrf_token(token)
+        return token if row.csrf_hash else ''
 
 
 def csrf_ok(request, sent):
-    """Whether `sent` is the CSRF token of this request's session."""
-    wanted = csrf_of(request)
+    """Whether `sent` is the CSRF token of this request's session (the session cookie carries the
+    token itself; the session row must exist and have one)."""
+    token = request.cookies.get(COOKIE, '')
+    if not token or not sent:
+        return False
 
-    return bool(wanted) and bool(sent) and secrets.compare_digest(wanted, sent)
+    with deposits_orm.SessionFactory() as session:
+        row = session.scalar(sa.select(deposits_orm.Session)
+                             .where(deposits_orm.Session.token_hash == _sha(token).hexdigest()))
+        if row is None or not row.csrf_hash:
+            return False
+
+    return secrets.compare_digest(token, sent)
 
 
 def end_other_sessions(request, account_id, keep=None):

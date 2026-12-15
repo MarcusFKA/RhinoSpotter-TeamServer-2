@@ -103,6 +103,7 @@ async def _lifespan(_app):
     check, admin UI when ADMIN_PASSWORD is set. Not on import: deposits_cli import and tests
     import this module."""
     deposits_log.start()
+    deposits_orm.ensure_schema()
 
     with open(deposits_update.PID_FILE, 'w', encoding='utf-8') as pid:
         pid.write(str(os.getpid()))
