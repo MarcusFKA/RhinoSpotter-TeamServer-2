@@ -1235,6 +1235,11 @@ def _link(request, path):
 
 
 # --- Accounts and the commander's own pages ------------------------------------------------
+def _is_main():
+    """Whether the request comes from the main login (ADMIN_PASSWORD, the account "--")."""
+    return _admin.get() == ''
+
+
 def _note_box(request, text, bad=False):
     """Message above a page's body from `?done=`/`?error=` (the words are fixed, not echoed)."""
     return text
@@ -1277,7 +1282,7 @@ def _account_state(account):
 @app.get('/accounts')
 def accounts_page(done: str = '', error: str = ''):
     """Every login of this server: its names, its state, and the way to delete it."""
-    if _admin.get() == '':
+    if not _is_main():
         return _not_allowed(_admin.get())
 
     with deposits_orm.SessionFactory() as session:
@@ -1324,7 +1329,7 @@ def accounts_page(done: str = '', error: str = ''):
 @app.post('/accounts/{account_id}/delete')
 def delete_account(account_id: int, confirm: str = fastapi.Form('')):
     """Delete a login: its sessions end, the names stay (with their spots)."""
-    if _admin.get() == '':
+    if not _is_main():
         return _not_allowed(_admin.get())
 
     if account_id == deposits_orm.ACCOUNT_SYSTEM[0]:
