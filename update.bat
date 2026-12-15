@@ -1,5 +1,5 @@
 @echo off
-rem Stop the server, install the newest release of MarcusFKA/RhinoSpotter-TeamServer over this
+rem Stop the server, install the newest release of MarcusFKA/RhinoSpotter-TeamServer-2 over this
 rem folder (keeps .env, .venv, db, backups, logs), start it again. No release published there yet:
 rem this says so and changes nothing.
 setlocal

@@ -8,7 +8,7 @@
 
 Kept on update: .env, .venv, backups/, logs/, the db, server.pid, server.log.
 RELEASES (env TEAMSERVER_RELEASES) is this fork's GitHub repo,
-https://github.com/MarcusFKA/RhinoSpotter-TeamServer; its /releases/latest redirects to
+https://github.com/MarcusFKA/RhinoSpotter-TeamServer-2; its /releases/latest redirects to
 /releases/tag/<tag>. No release there yet: `check` says so and exits 0, `apply` changes nothing.
 """
 import io
@@ -30,7 +30,7 @@ found = None
 # This fork's own repository: the releases published there are the ones this server installs.
 # TEAMSERVER_RELEASES overrides it (a test, a mirror).
 RELEASES = (os.environ.get('TEAMSERVER_RELEASES')
-            or 'https://github.com/MarcusFKA/RhinoSpotter-TeamServer')
+            or 'https://github.com/MarcusFKA/RhinoSpotter-TeamServer-2')
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # PID_FILE: tests, a second server.

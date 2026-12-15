@@ -68,7 +68,7 @@ the database over.
 1. Stop the old server (Ctrl+C in its window, or stop its service).
 2. Copy the old `ed_deposits.db` somewhere safe (a second copy, by hand).
 3. Download the newest release zip from
-   https://github.com/MarcusFKA/RhinoSpotter-TeamServer/releases/latest and unpack
+   https://github.com/MarcusFKA/RhinoSpotter-TeamServer-2/releases/latest and unpack
    it into a new folder, e.g. `deposits_server_new/`.
 4. Copy the old `ed_deposits.db` into that new folder.
 5. In the new folder run `./install.sh` (Linux / Pi) or `install.bat` (Windows).
@@ -172,7 +172,7 @@ Merged duplicates: 0 rows removed, 0 deposits, 0 given a rev
   `.venv\Scripts\python.exe deposits_cli.py upgrade`) and read its output.
 - **`upgrade` ends with an error**: nothing of its migration was kept. Send the
   output, `server.log` and the newest file in `logs/` (names commanders) to the issue tracker
-  (https://github.com/MarcusFKA/RhinoSpotter-TeamServer/issues).
+  (https://github.com/MarcusFKA/RhinoSpotter-TeamServer-2/issues).
 - **Back to the old version**: stop the server; copy the backup `upgrade`
   printed (`Backup: backups/ed_deposits-<UTC time>.db`, or in `backups/` the
   newest file older than the update) over `ed_deposits.db`; put the old
