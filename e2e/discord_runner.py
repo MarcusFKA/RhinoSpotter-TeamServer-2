@@ -45,11 +45,53 @@ os.chdir(ROOT)
 
 import uvicorn                                                        # noqa: E402
 
+# On Windows a bind fails with 10048 while a socket of an earlier run is still in TIME_WAIT on
+# that port - the admin UI's own port right after a run that ended a moment ago. Uvicorn binds
+# without SO_REUSEADDR; this replaces its bind with one that sets it first. A port something is
+# really listening on still fails (that needs SO_REUSEPORT, which is not set here).
+import asyncio                                                        # noqa: E402
+import http.server                                                    # noqa: E402
+import socket                                                         # noqa: E402
+
+
+def _bind_socket(self):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind((self.host, self.port))
+    return sock
+
+
+uvicorn.Config.bind_socket = _bind_socket
+http.server.ThreadingHTTPServer.allow_reuse_address = True
+
 import fake_discord                                                   # noqa: E402
 import deposits_admin                                                 # noqa: E402
 import deposits_server                                                # noqa: E402
 
+# The admin UI lives on its own port and must answer on it: a server already listening there
+# (an earlier run that did not end) would answer instead, and the test would read its answers.
+import socket                                                          # noqa: E402
+import subprocess                                                      # noqa: E402
+
+
+def _listening(port):
+    """True when something really listens on `port` (TIME_WAIT sockets do not count)."""
+    found = subprocess.run(['netstat', '-ano'], capture_output=True, text=True).stdout
+    for line in found.splitlines():
+        parts = line.split()
+        if len(parts) >= 4 and parts[1].endswith(f':{port}') and parts[3] == 'LISTENING':
+            return True
+
+    return False
+
+
 fake = fake_discord.start(FAKE_PORT)
+# A server of an earlier run that did not end is still listening and would answer the test in
+# place of this one. Not before the fake has its port: that one binds 9192 itself.
+for _port in (9190, 9191):
+    if _listening(_port):
+        raise SystemExit(f'port {_port} on 127.0.0.1 is taken: an earlier test server is still '
+                         f'running (taskkill /IM uvicorn.exe /F)')
 
 config = uvicorn.Config(deposits_server.app, host='127.0.0.1', port=9190, log_level='warning')
 server = uvicorn.Server(config)

@@ -37,7 +37,6 @@ Checks (28):
       and cannot touch another group's webhook
   28  the time of the daily summary is picked on the Discord page (18:00 unless set)
 """
-import http.cookiejar
 import json
 import os
 import re
@@ -65,9 +64,38 @@ def check(no, cond, text):
         print(f'FAIL {no} {text}')
 
 
+class Browser:
+    """A browser of its own for one test: its cookies live in this dict and are sent by hand.
+    urllib's cookie jar is not used: it kept a cookie of an earlier request and handed it out
+    again, which made one login look like the login before it."""
+
+    def __init__(self):
+        self.cookies = {}
+
+    def header(self):
+        return '; '.join(f'{name}={value}' for name, value in self.cookies.items())
+
+    def keep(self, answer):
+        """Every Set-Cookie of the answer, as a browser keeps it: name=value, expired ones dropped."""
+        for line in answer.headers.get_all('Set-Cookie') or []:
+            first, _, rest = line.partition(';')
+            name, _, value = first.partition('=')
+            name, value = name.strip(), value.strip()
+            if not name:
+                continue
+            if re.search(r'(?i)max-age=0(?!\d)', rest):
+                self.cookies.pop(name, None)
+            else:
+                self.cookies[name] = value
+
+
+# No cookie processor and no redirect handler: the test keeps the cookies itself (Browser) and
+# follows a redirect only where it means to, so a 303 arrives as a 303.
+OPENER = urllib.request.build_opener()
+
+
 def client():
-    jar = http.cookiejar.CookieJar()
-    return jar, urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    return Browser()
 
 
 def call(op, path, form=None, base=ADMIN):
@@ -75,11 +103,16 @@ def call(op, path, form=None, base=ADMIN):
     headers = {'Origin': base, 'Sec-Fetch-Site': 'same-origin'}
     if data is not None:
         headers['Content-Type'] = 'application/x-www-form-urlencoded'
+    if op.cookies:
+        headers['Cookie'] = op.header()
     request = urllib.request.Request(base + path, data=data, headers=headers)
     try:
-        with op.open(request, timeout=30) as answer:
-            return answer.status, answer.read().decode(), answer.url
+        with OPENER.open(request, timeout=30) as answer:
+            body = answer.read().decode()
+            op.keep(answer)
+            return answer.status, body, answer.url
     except urllib.error.HTTPError as exc:
+        op.keep(exc)
         return exc.code, exc.read().decode()[:600], base + path
 
 
@@ -133,7 +166,10 @@ def logged_in(op):
 
 
 # --- 1) the page exists and says the login is off
-_, admin_op = client()
+admin_op = client()
+# The page's form posts only the password when no name may log in; sending the main login's
+# own name along is the same as an empty one (the server takes it so).
+login_page_status, login_page, _ = call(admin_op, '/login')
 call(admin_op, '/login', {'name': '--', 'password': os.environ['PW']})
 status, home, _ = call(admin_op, '/')
 admin_csrf = token(home)
@@ -159,7 +195,7 @@ check(3, 'Settings saved' in page and 'The Discord login is on' in after
       'settings saved, login on, the secret is shown masked only')
 
 # --- 4) the login page offers Discord now
-_, visitor = client()
+visitor = client()
 status, login_page, _ = call(visitor, '/login')
 check(4, 'Log in with Discord' in login_page and '/discord/login' in login_page,
       'the login page offers "Log in with Discord"')
@@ -177,7 +213,7 @@ def _existing_account(admin_op, csrf, name, password):
     # The code is shown once, as text in its box (there is no link with it: /join asks for it).
     found = re.search(r'<p class="key"><code>([A-Za-z0-9_-]+)</code>', made)
     code = found.group(1) if found else ''
-    _, person = client()
+    person = client()
     status, joined, _ = call(person, '/join', {'code': code, 'name': name, 'password': password,
                                                'again': password})
     status, requests_page, _ = call(admin_op, '/requests')
@@ -208,10 +244,10 @@ def start_login(op):
     status, page, url = call(op, '/discord/login')
     target = path_of(url)
     print('DEBUG_LOGIN', status, url[:50], '|', target[:50], '|',
-          [(c.name, c.value[:14]) for c in op.handlers[-2].cookiejar])
+          list(op.cookies))
     print('DEBUG_TARGET', status, target[:70], '|',
           page[page.find('<main'):][:70].replace('\n', ' '),
-          [(c.name, c.value[:10]) for c in op.handlers[-2].cookiejar])
+          list(op.cookies))
     status, page, url = call(op, target)
     # The callback answers with a redirect to the page after the login; a browser follows it.
     follow = path_of(url)
@@ -220,11 +256,12 @@ def start_login(op):
         return status, page, url
 
     status, page, url = call(op, follow)
+    print('DEBUG_STEP', follow[:40], '->', path_of(url)[:40], status,
+          page[page.find('<main'):][:90].replace('\n', ' '),
+          [(c.name, c.value[:12]) for c in op.handlers[-2].cookiejar])
     # The page after the login may redirect once more (a Discord account that is an admin goes
     # on to its own pages): a browser follows that too.
     again = path_of(url)
-    print('DEBUG_STEP', follow[:40], '->', again[:40], status,
-          page[page.find('<main'):][:70].replace('\n', ' '))
     if again.rstrip('/') != follow.rstrip('/'):
         status, page, url = call(op, again)
         third = path_of(url)
@@ -237,7 +274,7 @@ def start_login(op):
 # --- 6) a user without an allowed role is turned away
 fake_setup(user={'id': '700000000000000010', 'username': 'guest', 'global_name': 'Guest'},
            roles=['800000000000000003'])
-_, guest = client()
+guest = client()
 status2, page2, _ = start_login(guest)
 status3, after, _ = call(guest, '/')
 check(6, 'No access' in page2 and 'Log in' in after,
@@ -246,10 +283,10 @@ check(6, 'No access' in page2 and 'Log in' in after,
 # --- 7) a user with the allowed role gets in
 fake_setup(user={'id': '700000000000000001', 'username': 'kay', 'global_name': 'Kay-Oss'},
            roles=[ROLE_OK])
-_, kay = client()
+kay = client()
 status2, page2, url2 = start_login(kay)
 print('DEBUG7C', status2, url2[:40], page2[page2.find('<main'):][:130].replace('\n', ' '),
-      [(c.name, c.value[:8]) for c in kay.handlers[-2].cookiejar])
+      list(kay.cookies))
 status3, after, _ = call(kay, '/')
 print('DEBUG7D', status3, after[after.find('<main'):][:130].replace('\n', ' '))
 check(7, 'My deposits' in after or 'My profile' in after,
@@ -262,7 +299,7 @@ check(8, 'account.discord' in audit and 'Kay-Oss' in audit,
 
 # --- 9) the same user again: no second account
 status, page, url = call(kay, '/logout', {'csrf': token(after)})
-_, kay2 = client()
+kay2 = client()
 start_login(kay2)
 status, accounts, _ = call(admin_op, '/accounts')
 check(9, 'Kay-Oss' in accounts and 'Kay-Oss (' not in accounts,
@@ -271,7 +308,7 @@ check(9, 'Kay-Oss' in accounts and 'Kay-Oss (' not in accounts,
 # --- 10) a second user with another name gets its own account
 fake_setup(user={'id': '700000000000000002', 'username': 'lea', 'global_name': 'Lea'},
            roles=[ROLE_OK])
-_, lea = client()
+lea = client()
 start_login(lea)
 status, accounts, _ = call(admin_op, '/accounts')
 check(10, 'Lea' in accounts and 'Kay-Oss' in accounts,
@@ -297,7 +334,7 @@ check(11, 'Rhino-Miner' in page and 'Squadron' in page and 'admin' in page,
       'a Discord role is mapped to a group and to the server role admin')
 
 # --- 12) the next login of a member gets group and role from Discord
-_, synced = client()
+synced = client()
 start_login(synced)
 status, members, _ = call(admin_op, '/groups')
 status, audit, _ = call(admin_op, '/audit')
@@ -314,7 +351,7 @@ check(13, status == 200 and 'Have you been on this team server before' in welcom
 # question, so "is admin" must not skip it: that was how the second account came about)
 fake_setup(user={'id': '700000000000000040', 'username': 'neuadmin', 'global_name': 'Neu Admin'},
            roles=[ROLE_OK])
-_, fresh_admin = client()
+fresh_admin = client()
 status, page, url = start_login(fresh_admin)
 check(30, 'Have you been on this team server before' in page,
       f'a new member with an admin role from Discord is asked about an existing account '
@@ -324,7 +361,7 @@ check(30, 'Have you been on this team server before' in page,
 # Discord login made a moment ago is dropped, and its Discord id does not block the way
 fake_setup(user={'id': '700000000000000050', 'username': 'neuprofil', 'global_name': 'Neu Profil'},
            roles=[ROLE_OK])
-_, newcomer = client()
+newcomer = client()
 status, welcome, _ = start_login(newcomer)
 status, page, _ = call(newcomer, '/discord/link', {'csrf': token(welcome), 'skip': '1'})
 status, home, _ = call(newcomer, '/')
@@ -342,7 +379,7 @@ check(31, 'Have you been on this team server before' in welcome and 'Neu Profil'
 # The page after the Discord login is only there once; this way needs no pending cookie and works
 # for a member that logs in again with its password.
 _existing_account(admin_op, admin_csrf, 'Profil-Tie', 'noch ein langes Passwort 2')
-_, old_hand = client()
+old_hand = client()
 call(old_hand, '/login', {'name': 'Profil-Tie', 'password': 'noch ein langes Passwort 2'})
 status, profile, _ = call(old_hand, '/me')
 status2, tie_page, _ = call(old_hand, '/me/discord')
@@ -355,7 +392,7 @@ check(29, status == 200 and status2 == 200 and 'Discord login' in profile
 
 # --- 14) tying to an existing account needs its password
 with_deposits = _existing_account(admin_op, admin_csrf, 'Marcus-Old', 'a long password 1')
-_, marcus = client()
+marcus = client()
 status, page, url = call(marcus, '/discord/login')
 status, welcome, _ = call(marcus, '/discord/start')
 status, page, _ = call(marcus, '/discord/link', {'csrf': token(welcome), 'name': 'Marcus-Old',
@@ -374,7 +411,7 @@ check(15, 'Marcus-Old' in home and 'Marcus-Old' in accounts,
       'the right password ties the Discord login to the account that was there before')
 
 # --- 16) a forged state is refused
-_, evil = client()
+evil = client()
 status, page, _ = call(evil, '/discord/callback?code=fake-code&state=forged|/')
 status2, after, _ = call(evil, '/')
 check(16, 'did not come back from this browser' in page and 'Log in' in after,
@@ -382,7 +419,7 @@ check(16, 'did not come back from this browser' in page and 'Log in' in after,
 
 # --- 17) Discord refusing the code is reported
 fake_fail('token')
-_, unlucky = client()
+unlucky = client()
 status2, page2, _ = start_login(unlucky)
 status3, after, _ = call(unlucky, '/')
 check(17, 'Discord refused the login' in page2 and 'Log in' in after,
@@ -593,31 +630,16 @@ check(26, 'Server and channel' in page and '#600000000000000001' in page,
 # Lea is owner of the group (set up with the role sync); Marcus-Old is in no group at all.
 def owner_login(name, password):
     """A session of a commander, from the login form."""
-    jar = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
-    form = urllib.parse.urlencode({'name': name, 'password': password}).encode()
-    request = urllib.request.Request(ADMIN + '/login', data=form,
-                                     headers={'Origin': ADMIN,
-                                              'Content-Type': 'application/x-www-form-urlencoded'})
-    try:
-        opener.open(request, timeout=20)
-    except urllib.error.HTTPError:
-        pass
+    browser = Browser()
+    call(browser, '/login', {'name': name, 'password': password})
 
-    return opener
+    return browser
 
 
 def owner_call(opener, path, form=None):
-    data = urllib.parse.urlencode(form).encode() if form is not None else None
-    head = {'Origin': ADMIN, 'Sec-Fetch-Site': 'same-origin'}
-    if data:
-        head['Content-Type'] = 'application/x-www-form-urlencoded'
-    try:
-        with opener.open(urllib.request.Request(ADMIN + path, data=data, headers=head),
-                         timeout=30) as answer:
-            return answer.status, answer.read().decode()
-    except urllib.error.HTTPError as exc:
-        return exc.code, exc.read().decode()[:300]
+    status, page, _ = call(opener, path, form)
+
+    return status, page
 
 
 _conn = _sqlite3c.connect(_os3.environ['DEPOSITS_DB'])

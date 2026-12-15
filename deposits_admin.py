@@ -305,13 +305,9 @@ def start():
                      f'(plain http, no internet)')
         return
 
-    try:
-        with socket.create_server((HOST, PORT)):
-            pass
-    except OSError:
-        logger.error(f'admin UI off: port {PORT} on {HOST} is taken; set ADMIN_PORT in .env')
-        return
-
+    # No bind test of its own before the server starts: a socket that was bound and closed again
+    # stays in TIME_WAIT on Windows, and the server's own bind right after it fails with 10048 -
+    # a false alarm about its own port. A port that is really taken shows in the server's log.
     # log_config None: the default one would reset the handlers of deposits_log.start().
     server = uvicorn.Server(uvicorn.Config(app, host=HOST, port=PORT, log_level='warning',
                                            log_config=None,
@@ -796,8 +792,11 @@ def _code_page(message='', status=200):
 
 
 def _with_cookie(request, response, name, token, seconds):
+    # secure only when the browser really came over https: behind a proxy the request's own
+    # scheme says http, and a cookie marked secure would never be sent back.
+    scheme = request.headers.get('x-forwarded-proto') or request.url.scheme
     response.set_cookie(name, token, max_age=seconds, httponly=True, samesite='strict',
-                        secure=request.url.scheme == 'https')
+                        secure=scheme == 'https')
 
     return response
 

@@ -156,13 +156,27 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, {'message': 'Not Found'})
 
 
+def _refuse_if_taken(port):
+    """Stop with a clear message when something already listens on `port`."""
+    import socket
+    import subprocess
+
+    found = subprocess.run(['netstat', '-ano'], capture_output=True, text=True).stdout
+    for line in found.splitlines():
+        parts = line.split()
+        if len(parts) >= 4 and parts[1].endswith(f':{port}') and parts[3] == 'LISTENING':
+            raise SystemExit(f'port {port} on 127.0.0.1 is taken: an earlier test server is '
+                             f'still running (taskkill /IM uvicorn.exe /F)')
+
+
 def start(port):
     """Run the fake in a daemon thread; returns the server (shutdown() to stop it)."""
-    # The server itself binds and listens on start: without this every fake of an earlier run
-    # would still sit on the port (the test then sees that one's state, which looks like a
-    # login failing for no reason).
+    # The server itself binds and listens on start. allow_reuse_address is set on the class, so
+    # Windows lets the socket bind although a socket of an earlier run is still in TIME_WAIT -
+    # but it must never take over a port something is listening on. Hence the check first.
     ThreadingHTTPServer.allow_reuse_address = True
     ThreadingHTTPServer.daemon_threads = True
+    _refuse_if_taken(port)
     server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
