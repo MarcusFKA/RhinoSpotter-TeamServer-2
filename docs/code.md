@@ -59,7 +59,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_write_batch(...)` | under `WRITE_LOCK`: re-check the commander, store every entry, daily limit (429), issue token, commit or roll back the whole batch |
 | `_new_today(session, commander, now)` | fresh new deposits of this commander in the last 24 h |
 | `_store_entries(...)` | `clean_entry` + `store` for each entry; returns the number of fresh new ones |
-| `clean_entry(entry)` | one posted bookmark -> fields dict, or None + reason (that entry is skipped, the batch goes on) |
+| `clean_entry(entry)` | one posted bookmark -> fields dict, or None + reason (that entry is skipped, the batch goes on). `terrain`: `KEEP` when not sent, else a word of 1 to 10 letters a-z (`TERRAIN_WORD`, 2.1.2) and otherwise None |
 | `store(session, commander, fields, now)` | insert or update the one row of this deposit; returns `new` / `changed` / `same` |
 | `lift_old_marks(now)`, `_returns()` | at start and every hour: Depleted marks of `RETURN_DAYS` (40 d, as the plugin's `yields.RETURN_DAYS`) or more taken off, each with a new `rev`; takes `WRITE_LOCK` |
 | `_clear_depleted(deposit)` | active, without time and name of the mark; amount `Depleted` becomes empty |
@@ -77,7 +77,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_utc(moment)` | datetime -> naive UTC |
 | `_iso(moment)` | naive UTC datetime -> ISO text with `Z` |
 | `_name_of(row)` | `row.name` or None |
-| `_backups()` | thread: `backup()` at start and every `BACKUP_HOURS` |
+| `_backups()` | thread: `backup()` at start and every `BACKUP_HOURS`; at start only when `backup_age()` is `BACKUP_HOURS` or more (or there is no copy, 2.1.1) |
 | `_update_check()` | thread: release check every `UPDATE_CHECK_DAYS` |
 | `_lifespan(app)` | uvicorn start/stop: log files, `server.pid`, threads, admin UI |
 
@@ -115,7 +115,8 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `blacklisted_systems(session, entry_id)` | ids of the system rows the blacklist hides, by name (any case) or address; the one filter of every download |
 | `top_rev(session)` | highest `rev`, 0 for none |
 | `next_rev(session)` | `top_rev` + 1; caller holds `WRITE_LOCK` |
-| `backup(keep)` | copy the db into `backups/` with the SQLite backup API; keeps the newest `keep` |
+| `backup(keep)` | copy the db into `backups/` with the SQLite backup API; keeps the newest `keep`; opens the source `mode=rw` (a missing db would be created empty) and leaves no file behind when it fails |
+| `backup_age()` | seconds since the newest copy was written (file time), None without a copy |
 
 
 ## deposits_admin

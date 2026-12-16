@@ -353,7 +353,12 @@ def main():
           status == 200 and answer.get("same") == 1, answer.get("same"))
     status, answer = submit(keys["Alpha"], [deposit("A", 10.0, 20.0, terrain="lava")])
     mine_all, _ = download(keys["Charlie"])
-    check("20 spotter sends an unknown terrain 'lava': stored as none, not refused",
+    check("20 spotter sends a terrain this release does not know ('lava'): stored as sent, not refused (2.1.2)",
+          status == 200 and answer.get("changed") == 1 and mine_all.get(f"E2E Req {RUN} A", {}).get("terrain") == "lava",
+          answer.get("changed"))
+    status, answer = submit(keys["Alpha"], [deposit("A", 10.0, 20.0, terrain="Too Rough")])
+    mine_all, _ = download(keys["Charlie"])
+    check("20b a word that is no terrain word (capitals, blank): stored as none",
           status == 200 and answer.get("changed") == 1 and mine_all.get(f"E2E Req {RUN} A", {}).get("terrain") is None,
           answer.get("changed"))
     # C was deleted long before this run's newest rev, so the flagged download (a delta from 0)

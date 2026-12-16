@@ -191,7 +191,9 @@ included, free with your own domain).
 ## Backups
 
 The server copies the database into `backups/` at start and every 24 h and
-keeps the newest 14. Each copy holds every access key, and the authenticator keys and password
+keeps the newest 14. A start makes a copy only when the newest one is 24 h old (`BACKUP_HOURS`)
+or there is none, so restarts and updates do not push the copies you made before a change out of
+the kept ones. A failed copy leaves no file behind. Each copy holds every access key, and the authenticator keys and password
 hashes of further admins: keep `backups/` private.
 
 **To restore:** stop the server, copy one file from `backups/` over
@@ -305,8 +307,11 @@ access key; that still works.
   bodies. A missing `system_address` or `body_id` is filled by the first upload
   that has one.
 - The first commander to upload a deposit is its spotter. Only the spotter's
-  uploads change rigs, density, terrain (`flat` / `hills`) and location number;
-  the position never moves. An upload without `terrain` (plugin before 8.1.0)
+  uploads change rigs, density, terrain and location number;
+  the position never moves. `terrain` is `flat` or `hills`, or any other word of 1 to 10
+  letters a-z the plugin sends (RhinoSpotter 8.2.3 and newer), stored as it comes, so a new terrain
+  needs no server update; a plugin skips the words it does not know. An upload without
+  `terrain` (plugin before 8.1.0)
   keeps the stored one.
 - Any commander can set the amount and mark a deposit depleted; the server keeps
   who did (`depleted_by`). Any commander who mines it again clears the mark: the
@@ -397,7 +402,7 @@ Each entry:
 | `planet_radius` | no | m, 1..1e8 |
 | `system_address` | no | the journal's `SystemAddress` |
 | `body_id` | no | the journal's `BodyID`, 0..10000 |
-| `terrain` | no | `flat` or `hills` |
+| `terrain` | no | 1 to 10 letters a-z: `flat`, `hills`, ... (stored as sent) |
 | `mined_again_at` | no | ISO 8601 |
 | `commander` | for `import` | the spotter's name |
 
@@ -413,7 +418,8 @@ download them. Rules:
 - Names go into `system` (with its `address` when known), `body` (with its
   `system_id`), `material`; a deposit points at their `id`. `amount`
   (`Depleted`, `Low`, `Medium`, `High`), `density` (`Low`, `Medium`, `High`)
-  and `terrain` (`flat`, `hills`) are filled by `init`: look them up by name.
+  and `terrain` (`flat`, `hills`, any other word the plugin sends) are filled by `init`: look
+  them up by name.
 - `system.name` and `body.name` are not unique: insert a row only when it is
   missing (`WHERE NOT EXISTS`, below).
 - `commander_id` is the spotter: add commanders first (admin page or

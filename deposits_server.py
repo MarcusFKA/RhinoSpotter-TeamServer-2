@@ -8,6 +8,7 @@ import datetime
 import logging
 import math
 import os
+import re
 import unicodedata
 import threading
 import time
@@ -48,10 +49,18 @@ BACKUP_HOURS = deposits_config.get('BACKUP_HOURS', 24)
 
 def _backups():
     """deposits_util.backup() at start and every BACKUP_HOURS h;
-    after a failure the next try is in 1 h."""
+    after a failure the next try is in 1 h.
+
+    A restart makes a copy only when the newest one is BACKUP_HOURS old or there is none (2.1.1):
+    before, every start made one, so a restart or an update pushed older copies out of the 14
+    kept - the ones made before a change by hand."""
     while True:
         try:
-            logger.info(f'backup: {os.path.basename(deposits_util.backup())}')
+            age = deposits_util.backup_age()
+            if age is None or age >= BACKUP_HOURS * 3600:
+                logger.info(f'backup: {os.path.basename(deposits_util.backup())}')
+            else:
+                logger.info(f'backup: newest copy is {age / 60:.0f} min old, none made at start')
             time.sleep(BACKUP_HOURS * 3600)
         except Exception:
             logger.exception('backup failed')
@@ -197,6 +206,11 @@ REQUIRED_FIELDS = (
 # clean_entry: field not sent.
 KEEP = object()
 
+# Terrain words stored, known to this release or not: the plugin skips the ones it does not know
+# ("too rough to land", RhinoSpotter 8.2.3), so a new word needs no server update. 1 to 10
+# letters a-z - 10 is the column's length; anything else is stored as not set (as in 2.1.2).
+TERRAIN_WORD = re.compile('[a-z]{1,10}')
+
 
 def _number(value):
     """int or finite float, not bool."""
@@ -299,7 +313,7 @@ def clean_entry(entry):
 
     # Absent (plugin before 8.1.0): stored terrain kept.
     terrain = entry.get('terrain', KEEP)
-    if terrain is not KEEP and terrain not in deposits_orm.TERRAINS:
+    if terrain is not KEEP and not (isinstance(terrain, str) and TERRAIN_WORD.fullmatch(terrain)):
         terrain = None
 
     latest = _utc(datetime.datetime.now(datetime.timezone.utc)) + datetime.timedelta(days=1)
@@ -549,8 +563,11 @@ def store(session, commander, fields, now):
         deposit.marked_time = fields['marked_at']
 
         if fields['terrain'] is not KEEP:
-            deposit.terrain = deposits_util.lookup(session, deposits_orm.Terrain,
-                                                   fields['terrain'])
+            # An unknown word is added to `terrain` instead of being dropped (2.1.2): the
+            # plugin decides what it can show.
+            deposit.terrain = (deposits_util.get_or_add(session, deposits_orm.Terrain,
+                                                        fields['terrain'])
+                               if fields['terrain'] is not None else None)
 
     if fields['planet_radius'] and (by_spotter or not deposit.planet_radius):
         deposit.planet_radius = fields['planet_radius']
