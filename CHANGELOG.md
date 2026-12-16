@@ -1,3 +1,10 @@
+## Datenpflege 2026-12-16 (kein Code)
+
+- Audit-Log der Produktions-DB aufgeraeumt: 69 Zeilen aus Testlaeufen (133721, 141837), dem
+  Discord-Testlogin "MarcusFKA (3541)" und den Probe-Logins (2fa/qr/back) entfernt - mit
+  Sicherung `backups/vor-audit-aufraeumen-20261216-032822.db` und einer eigenen Zeile
+  `audit.clean` als Beleg. Die Trigger `audit_no_update`/`audit_no_delete` stehen wieder.
+
 ## 2.0.38
 
 - "Disable" hat einen Commander aktiviert statt deaktiviert: das Formular schickt `"0"` oder
