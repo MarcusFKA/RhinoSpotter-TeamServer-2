@@ -1086,7 +1086,13 @@ def _service_unit():
                 f'nssm install rhinospotter "{folder}\\run_server.bat"\n'
                 f'nssm set rhinospotter AppDirectory "{folder}"\n'
                 f'nssm set rhinospotter Start SERVICE_AUTO_START\n'
+                f'# run_server.bat starts uvicorn as a child process. Without this nssm stops only the\n'
+                f'# batch file and uvicorn keeps running: the service then hangs in STOP_PENDING and\n'
+                f'# the port stays taken. nssm kills the whole tree; 30 s to stop on its own first.\n'
                 f'nssm set rhinospotter AppStopMethodConsole 30000\n'
+                f'nssm set rhinospotter AppStopMethodSkip 0\n'
+                f'nssm set rhinospotter AppStopMethodWindow 30000\n'
+                f'nssm set rhinospotter AppStopMethodThreads 30000\n'
                 f'nssm start rhinospotter\n'
                 f'#\n'
                 f'# Check: nssm status rhinospotter   |   Remove: nssm remove rhinospotter confirm\n')
@@ -1153,8 +1159,10 @@ def _service_foot():
     if os.name == 'nt':
         return ('Close the window with the server you started by hand first, or the service finds '
                 'port 9000 taken. The service then starts at boot, without anyone logging in; '
-                '<span class="mono">sc query rhinospotter</span> shows whether it runs. After an '
-                'update: <span class="mono">nssm restart rhinospotter</span>.')
+                '<span class="mono">nssm status rhinospotter</span> shows whether it runs. After an '
+                'update: <span class="mono">nssm restart rhinospotter</span>; it can stop the old '
+                'process only if nssm started it - a server started by hand in a window has to be '
+                'closed first, or the service waits for a port that stays taken.')
 
     return ('After <span class="mono">enable --now</span> the server starts at boot without a '
             'login. Stop the one started by hand first, or it holds the port: '

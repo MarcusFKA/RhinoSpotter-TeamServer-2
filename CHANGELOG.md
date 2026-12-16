@@ -1,3 +1,11 @@
+## 2.0.42
+
+- Seite `/service`, Windows: `nssm restart` kann mit `Unexpected status SERVICE_STOP_PENDING`
+  abbrechen, weil `run_server.bat` uvicorn als **Kindprozess** startet und nssm ohne die
+  Stop-Methoden nur die Batchdatei beendet - uvicorn laeuft weiter und haelt Port 9000. Die
+  Schritte setzen jetzt `AppStopMethodSkip 0`, `AppStopMethodWindow` und `AppStopMethodThreads`
+  (je 30 s), damit nssm den ganzen Prozessbaum beendet.
+
 ## 2.0.41
 
 - Seite `/service`, Windows: die Schritte nennen jetzt auch, wie `nssm` **systemweit** aufrufbar
