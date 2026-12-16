@@ -98,7 +98,8 @@ Your own commanders, deposits, admin logins and blacklist are replaced. Behind n
 
 - Only on the server machine by default (`ADMIN_HOST=127.0.0.1`, `ADMIN_PORT=9001`).
   From another PC at home: set `ADMIN_HOST` to the server's LAN address, or use an
-  SSH tunnel: `ssh -L 9001:127.0.0.1:9001 pi@server`.
+  SSH tunnel: `ssh -L 9001:127.0.0.1:9001 pi@server`. For the team over the internet: a proxy
+  in front, `ADMIN_PROXY` and `ADMIN_TOTP` - [docs/BETRIEB.md](docs/BETRIEB.md).
 - Plain http. **Never** forward the admin port through your router, or through an https proxy
   without the steps below.
 - No `ADMIN_PASSWORD` (or under 12 characters): the admin page is off, the server runs on.
@@ -121,7 +122,10 @@ Your own commanders, deposits, admin logins and blacklist are replaced. Behind n
 
 ### Admin page on the internet
 
-The SSH tunnel needs none of this and shows strangers no login page. If you want it public:
+The admin page is meant to be reachable: in this fork the admins share the work (approvals,
+groups, webhooks), so they log in from their own machines. Put it behind https with
+`ADMIN_PROXY` and `ADMIN_TOTP`; `docs/BETRIEB.md` has nginx, Apache, Caddy and IIS (Windows
+Server) step by step. The SSH tunnel stays as the quiet way in for yourself.
 
 1. Set `ADMIN_TOTP` (above). Without it the admin page stays off when `ADMIN_PROXY` is set.
 2. Put an https proxy in front of port 9001, on a host name of its own. It must send the visitor's

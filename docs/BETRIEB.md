@@ -108,68 +108,251 @@ Zwei Türen, zwei Adressen:
 localhost). Uvicorn selbst spricht nur http. Ein `https://` direkt auf Port 9000 ergibt
 `WARNING: Invalid HTTP request received.` im Log. Also **muss** ein https-Proxy davor.
 
-### Caddy (empfohlen)
+### Warum die Admin-Seite hier ins Internet gehört
 
-Caddy holt sich die Zertifikate selbst, sobald der Name auf deinen Server zeigt. `/etc/caddy/Caddyfile`:
+Beim Original-Server ist die Admin-Seite nur für einen gedacht – deshalb der Rat zum SSH-Tunnel.
+**Bei diesem Fork nicht:** Freigaben, Gruppen, Anträge, Commander und Webhooks werden von den
+Admins im Team erledigt, und die sitzen an verschiedenen Rechnern. Die Seite muss also erreichbar
+sein – aber nur über **https und mit Zwei-Schritt-Login**.
+
+Zwei Adressen, zwei Regeln:
+
+| | Upload-API (Port 9000) | Admin-Seite (Port 9001) |
+|---|---|---|
+| wer | alle Commander | das Team (Admins, Commander-Logins) |
+| Adresse | `https://deposits.example.org/submit` | eigener Name, z. B. `https://admin.example.org` |
+| `ADMIN_PROXY` | – | **Pflicht**, sonst verweigert der Server jeden Proxy-Zugriff |
+| `ADMIN_TOTP` | – | **Pflicht**, sonst bleibt die Admin-Seite aus |
+
+Der Server prüft das selbst: Kommt ein Request mit `X-Forwarded-For`, aber `ADMIN_PROXY` ist leer,
+antwortet er mit `Came through a proxy: set ADMIN_PROXY in .env`. Ist `ADMIN_PROXY` gesetzt, muss
+`X-Forwarded-For` mitkommen und der Weg https sein, sonst `Only over https.` bzw. `The proxy does
+not send X-Forwarded-For`.
+
+**Der Proxy muss drei Header setzen:** `Host`, `X-Forwarded-For` (Besucheradresse, nicht die des
+Proxys) und `X-Forwarded-Proto` (`https`). Ohne sie hält der Server alle Besucher für „auf der
+Maschine selbst" und alle teilen sich das Limit von 10 Fehlversuchen.
+
+**WebSocket wird nicht gebraucht**, Streaming auch nicht: Die Oberfläche ist normales HTML mit
+Formularen. Jeder Proxy, der `proxy_pass` kann, reicht.
+
+---
+
+### Nginx (Linux)
+
+Zwei Server-Blöcke, Zertifikate von certbot (`certbot --nginx -d …`).
+
+**Upload-API** – `/etc/nginx/sites-available/deposits`:
+
+```
+server {
+    listen 443 ssl http2;
+    server_name deposits.example.org;
+
+    ssl_certificate     /etc/letsencrypt/live/deposits.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/deposits.example.org/privkey.pem;
+
+    client_max_body_size 1m;          # Uploads sind klein; 1 MB ist großzügig
+    proxy_read_timeout 60s;
+
+    location / {
+        proxy_pass http://127.0.0.1:9000;
+        proxy_set_header Host              $http_host;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+
+server {
+    listen 80;
+    server_name deposits.example.org;
+    return 301 https://$host$request_uri;
+}
+```
+
+**Admin-Seite** – eigener Name, dieselbe Struktur:
+
+```
+server {
+    listen 443 ssl http2;
+    server_name admin.example.org;
+
+    ssl_certificate     /etc/letsencrypt/live/admin.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/admin.example.org/privkey.pem;
+
+    # Nur das Team: entweder so (VPN/Heimnetz) oder ohne diese Zeilen für alle
+    # allow 10.0.0.0/8;
+    # deny all;
+
+    location / {
+        proxy_pass http://127.0.0.1:9001;
+        proxy_set_header Host              $http_host;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+Aktivieren, prüfen, neu laden:
+
+```
+sudo ln -s /etc/nginx/sites-available/deposits /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+---
+
+### Apache (Linux)
+
+Module: `sudo a2enmod ssl proxy proxy_http headers`, dann
+`/etc/apache2/sites-available/deposits.conf`:
+
+```
+<VirtualHost *:443>
+    ServerName deposits.example.org
+
+    SSLEngine on
+    SSLCertificateFile    /etc/letsencrypt/live/deposits.example.org/fullchain.pem
+    SSLCertificateKeyFile /etc/letsencrypt/live/deposits.example.org/privkey.pem
+
+    ProxyPreserveHost On
+    RequestHeader set X-Forwarded-Proto "https"
+
+    <Location />
+        ProxyPass        http://127.0.0.1:9000/
+        ProxyPassReverse http://127.0.0.1:9000/
+        # Apache setzt X-Forwarded-For selbst (mod_proxy); nichts weiter nötig
+    </Location>
+</VirtualHost>
+
+<VirtualHost *:80>
+    ServerName deposits.example.org
+    Redirect permanent / https://deposits.example.org/
+</VirtualHost>
+```
+
+Für die Admin-Seite ein zweiter Block mit `ServerName admin.example.org` und Port `9001`. Wer die
+Seite einschränken will:
+
+```
+    <Location />
+        Require ip 10.0.0.0/8 192.168.0.0/16
+    </Location>
+```
+
+`sudo a2ensite deposits && sudo apache2ctl configtest && sudo systemctl reload apache2`.
+
+---
+
+### Caddy (am wenigsten Arbeit)
+
+Caddy holt die Zertifikate selbst. `/etc/caddy/Caddyfile`:
 
 ```
 deposits.example.org {
     reverse_proxy 127.0.0.1:9000
 }
-```
 
-Das ist alles für die Upload-API. `reverse_proxy` setzt `X-Forwarded-For` und
-`X-Forwarded-Proto` von sich aus richtig.
-
-**Die Admin-Seite** kommt auf einen eigenen Namen, nie auf denselben wie die API:
-
-```
 admin.example.org {
     reverse_proxy 127.0.0.1:9001
 }
 ```
 
-Dann in `.env`:
+Caddy setzt `Host`, `X-Forwarded-For` und `X-Forwarded-Proto` von sich aus richtig – nichts weiter
+zu tun. Wer die Admin-Seite nur für bestimmte Netze will:
 
 ```
-ADMIN_PROXY=127.0.0.1
-ADMIN_TOTP=<Schlüssel>
+admin.example.org {
+    @fremd not remote_ip 10.0.0.0/8 192.168.0.0/16
+    respond @fremd 403
+
+    reverse_proxy 127.0.0.1:9001
+}
 ```
 
-`ADMIN_PROXY` nennt die Adresse, von der aus **dieser** Server den Proxy sieht (`127.0.0.1`, wenn
-Caddy auf derselben Maschine läuft). Steht noch ein CDN davor, kommen dessen Adressbereiche mit
-Komma ohne Leerzeichen dazu – sonst zählen alle Besucher als diese eine Adresse für das Limit von
-10 Fehlversuchen.
+---
 
-**`ADMIN_TOTP` ist Pflicht**, sobald `ADMIN_PROXY` gesetzt ist: ohne Zwei-Schritt-Login bleibt
-die Admin-Seite aus. Einen Schlüssel erzeugst du mit
+### Windows Server: IIS als Reverse Proxy
+
+IIS kann das, braucht aber zwei Erweiterungen: **URL Rewrite** und **Application Request Routing
+(ARR)**. Beide von Microsoft (Web Platform Installer oder einzeln als MSI), danach IIS neu starten.
+
+1. **ARR einschalten:** IIS-Manager → Serverknoten → *Application Request Routing Cache* →
+   *Server Proxy Settings* → **Enable proxy** anhaken → *Apply*. Ohne diesen Haken antwortet IIS
+   mit 404.
+2. **Zwei Websites** anlegen (oder eine mit Bindungen): `deposits.example.org` und
+   `admin.example.org`, beide mit Zertifikat (Let's Encrypt über win-acme, oder ein eigenes).
+3. **`web.config`** im Stammverzeichnis der jeweiligen Website:
+
+   Upload-API (`deposits.example.org`):
+
+   ```xml
+   <?xml version="1.0" encoding="utf-8"?>
+   <configuration>
+     <system.webServer>
+       <rewrite>
+         <rules>
+           <rule name="Upload API" stopProcessing="true">
+             <match url="(.*)" />
+             <action type="Rewrite" url="http://127.0.0.1:9000/{R:1}" />
+             <serverVariables>
+               <set name="HTTP_X_FORWARDED_PROTO" value="https" />
+             </serverVariables>
+           </rule>
+         </rules>
+       </rewrite>
+     </system.webServer>
+   </configuration>
+   ```
+
+   Admin-Seite (`admin.example.org`): dasselbe mit `http://127.0.0.1:9001/{R:1}`.
+
+4. **Header erlauben.** IIS verbietet das Setzen von Servervariablen, bis man sie freigibt:
+   IIS-Manager → Website → *URL Rewrite* → *View Server Variables* → **Add** →
+   `HTTP_X_FORWARDED_PROTO` (und, falls du eigene setzt, `HTTP_X_FORWARDED_FOR`).
+   `X-Forwarded-For` setzt ARR von sich aus, `Host` bleibt durch die Rewrite-Regel erhalten.
+5. **`ADMIN_PROXY` in `.env`:** IIS läuft auf derselben Maschine, der Server sieht also
+   `127.0.0.1`. Mit einer Firewall dazwischen entsprechend deren Adresse.
+
+**Zwei Fallstricke unter IIS:**
+
+- **Der Weg zum Backend muss http sein dürfen.** Der Server prüft `X-Forwarded-Proto`, nicht das
+  eigene Schema; die Rewrite-Regel auf `http://127.0.0.1:…` ist also richtig.
+- **Kein `ARR`-Caching** für die Admin-Seite einschalten – sonst liefert IIS eine veraltete
+  Login-Seite aus. *Application Request Routing Cache* → *Cache configuration* → Disk cache off.
+
+---
+
+### Prüfen, ob es wirklich sicher ist
+
+Nach dem Aufsetzen von außen (nicht vom Server selbst) testen:
 
 ```
-.venv/bin/python deposits_cli.py totp
+curl -sI https://admin.example.org/login | head -3      # 200 und HSTS/Redirect ok
+curl -s  https://admin.example.org/login | grep -c 'https://'   # Formulare zeigen auf https
+curl -s  http://admin.example.org/login                  # muss 301/308 auf https sein
+curl -s  https://deposits.example.org/submit             # Upload-API antwortet (405/401 o. ä.)
 ```
 
-Den Schlüssel trägst du in eine Authenticator-App ein (QR-Code unter `/me/two-step`), nicht nur
-in die `.env`.
+Und im Server-Log prüfen, dass die **echte Besucheradresse** ankommt und nicht `127.0.0.1` für
+alle: nach einem absichtlich falschen Login steht dort die Adresse des Testrechners.
 
-**Der Weg muss durchgehend https sein.** Ein CDN, das mit deinem Server nur http spricht, schickt
-Passwort und Code ungeschützt über diesen Abschnitt.
+**Wenn dort 127.0.0.1 steht, fehlt `X-Forwarded-For`** – dann teilen sich alle Besucher das Limit
+von 10 Fehlversuchen, und die Admin-Seite hält jeden für „auf der Maschine selbst".
 
-### Ohne öffentliche Admin-Seite (oft besser)
+### Was der SSH-Tunnel noch wert ist
 
-Die Admin-Oberfläche braucht nicht ins Internet. Lass sie auf `127.0.0.1` und gehe per
-SSH-Tunnel drauf, von deinem Rechner aus:
+Für den Notfall und für dich allein: Er bleibt der ruhigste Weg, ohne öffentliche Login-Seite.
+Er ist nur **nicht mehr der empfohlene** – das Team braucht die Seite über https.
 
 ```
 ssh -L 9001:127.0.0.1:9001 benutzer@dein-server
 ```
 
-Fenster offen lassen, dann im Browser `http://127.0.0.1:9001/`. Das ist einfacher und sicherer
-als jede öffentliche Login-Seite – kein `ADMIN_PROXY`, kein `ADMIN_TOTP` nötig.
-
 ### Firewall
 
-Nur 80 und 443 (bzw. der Port, auf dem Caddy lauscht) dürfen offen sein, und 22 für SSH. **9000
-und 9001 gehören nicht ins Internet** – Caddy erreicht sie über 127.0.0.1.
+Nur 80 und 443 offen (und 22 für SSH). **9000 und 9001 gehören nicht ins Internet** – der Proxy
+erreicht sie über 127.0.0.1.
 
 ```
 sudo ufw allow 22,80,443/tcp
@@ -177,8 +360,7 @@ sudo ufw enable
 ```
 
 **`TEAM_URL`** in `.env` ist die Adresse, die deine Commander im Spiel eintragen, z. B.
-`https://deposits.example.org/submit`. Sie steht dann mit Kopier-Knopf auf der Key-Seite, damit
-niemand sie abtippen muss.
+`https://deposits.example.org/submit`. Sie steht dann mit Kopier-Knopf auf der Key-Seite.
 
 ---
 

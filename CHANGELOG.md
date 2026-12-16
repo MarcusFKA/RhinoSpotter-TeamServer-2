@@ -1,3 +1,15 @@
+## 2.0.48
+
+- **`docs/BETRIEB.md`, Abschnitt "Erreichbar machen" neu** - der SSH-Tunnel war der falsche Rat
+  fuer diesen Fork: Freigaben, Gruppen und Webhooks machen die Admins im Team, an verschiedenen
+  Rechnern. Die Admin-Seite gehoert also ueber https ins Netz, mit `ADMIN_PROXY` und `ADMIN_TOTP`.
+  Neu drin: warum, die drei Header, die ein Proxy setzen muss (und was passiert, wenn einer fehlt),
+  fertige Konfigurationen fuer **nginx**, **Apache**, **Caddy** und **IIS unter Windows Server**
+  (URL Rewrite + ARR, Servervariablen freigeben, ARR-Caching aus), eine Pruef-Routine von aussen
+  (curl) und die Firewall-Regeln. Der SSH-Tunnel bleibt als ruhiger Weg fuer den Betreiber allein.
+- README: "Admin page on the internet" empfiehlt jetzt https hinter einem Proxy statt des
+  Tunnels und verweist auf die Betriebsdoku.
+
 ## 2.0.47
 
 - **`docs/BETRIEB.md`** (Phase 5, Betrieb): Einrichten unter Linux und Windows, Betrieb als Dienst
