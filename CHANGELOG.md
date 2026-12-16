@@ -1,3 +1,12 @@
+## 2.0.34
+
+- Der Login und der Discord-Callback loeschen die Sitzungs-Cookies frueherer Fassungen
+  (`rhino_session`, `rs_auth`). Das Live-Log zeigte sie neben `rs_admin` im selben Browser: ein
+  veralteter Cookie wurde mitgeschickt, der Guard sah keine gueltige Sitzung und schickte auf
+  `/login` - ein Neuladen von `/` war dann eingeloggt.
+- `e2e/discord_e2e.py`: der Test-Browser haelt Cookies jetzt mit ihrem Pfad, wie ein echter
+  Browser (ein Cookie fuer `/` verdraengt kein gleichnamiges fuer einen tieferen Pfad).
+
 ## 2.0.33
 
 - Der Discord-Callback leitet nicht mehr auf `/discord/start` um (2.0.32), sondern liefert die

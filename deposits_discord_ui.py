@@ -929,6 +929,7 @@ def discord_callback(request: fastapi.Request, code: str = '', state: str = '',
     admin._with_cookie(request, response, admin.deposits_login.COOKIE, token_value,
                        admin.deposits_login.SESSION_S)
     response.delete_cookie(deposits_discord.STATE_COOKIE, path='/')
+    admin._drop_old_cookies(response)
     deposits_discord.drop_tie(response)
     deposits_discord.pending_cookie(response, user_id, roles)
 

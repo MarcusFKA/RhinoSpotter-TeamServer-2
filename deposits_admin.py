@@ -848,6 +848,19 @@ def _with_cookie(request, response, name, token, seconds):
     return response
 
 
+# Cookie names an earlier build of this UI set: a browser may still carry them, and a stale one
+# was sent along with the session (the live report: rhino_session, rs_admin, rs_auth at once).
+OLD_COOKIES = ('rhino_session', 'rs_auth')
+
+
+def _drop_old_cookies(response):
+    """Expire the session cookies of earlier builds, so only deposits_login.COOKIE is left."""
+    for name in OLD_COOKIES:
+        response.delete_cookie(name, path='/')
+
+    return response
+
+
 def _logged_in(request, token):
     """To the control room, with the session cookie. An account whose password an admin set goes
     to the password page first: nothing else of the UI opens for it."""
@@ -859,6 +872,7 @@ def _logged_in(request, token):
     response = _with_cookie(request, _back(target), deposits_login.COOKIE, token,
                             deposits_login.SESSION_S)
     response.delete_cookie(deposits_login.CODE_COOKIE)
+    _drop_old_cookies(response)
 
     return response
 

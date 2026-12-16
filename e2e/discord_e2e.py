@@ -70,10 +70,11 @@ class Browser:
     again, which made one login look like the login before it."""
 
     def __init__(self):
-        self.cookies = {}
+        # (name, path, value): the path matters, like in a real browser (see keep()).
+        self.cookies = []
 
     def header(self):
-        return '; '.join(f'{name}={value}' for name, value in self.cookies.items())
+        return '; '.join(f'{name}={value}' for name, _, value in self.cookies)
 
     def keep(self, answer):
         """Every Set-Cookie of the answer, as a browser keeps it: name=value, expired ones dropped."""
@@ -83,10 +84,17 @@ class Browser:
             name, value = name.strip(), value.strip()
             if not name:
                 continue
-            if re.search(r'(?i)max-age=0(?!\d)', rest):
-                self.cookies.pop(name, None)
-            else:
-                self.cookies[name] = value
+            # A cookie is set for a path: one set for / (the session) does not replace another
+            # of the same name set for a deeper path. That is what a browser does, and it is
+            # how a stale session cookie of an older build kept being sent along (the live
+            # report: the browser carried rhino_session, rs_admin, rs_auth at once).
+            where = re.search(r'(?i);\s*path=([^;]*)', rest)
+            path = where.group(1).strip() if where else '/'
+            gone = re.search(r'(?i)max-age=0(?!\d)', rest)
+            kept = [c for c in self.cookies if not (c[0] == name and c[1] == path)]
+            if not gone:
+                kept.append((name, path, value))
+            self.cookies = [(n, p, v) for (n, p, v) in kept]
 
 
 # No cookie processor: the test keeps the cookies itself (Browser). The redirect handler is
