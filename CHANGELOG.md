@@ -1,3 +1,10 @@
+## 2.0.61
+
+- **"Spotted by" sucht jetzt nach einem Teil des Namens, unabhaengig von Gross und Klein.** Der
+  Filter verglich den Namen exakt (`Commander.name == commander`), also fand `alexis` nichts -
+  nur `ALEXIS STARBRIGHT` genau so getippt. Jetzt `ilike('%...%')`: `alexis` findet alle 38
+  Funde, `marcus` 37, `lea` 0 (sie hat keine). Ein leerer Name filtert weiterhin nicht.
+
 ## 2.0.60
 
 - **Neue Konten lassen sich in der Oberflaeche anlegen.** Auf `/accounts` steht ein Kasten

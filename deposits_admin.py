@@ -3468,7 +3468,10 @@ def _find_statement(q, commander, state, since, medal):
                                            deposits_orm.Material.name.ilike(like)))
 
     if commander:
-        statement = statement.where(deposits_orm.Commander.name == commander)
+        # A part of the name, any case: "alexis" finds "ALEXIS STARBRIGHT" (it was an exact match,
+        # so only the name as typed found anything).
+        statement = statement.where(
+            deposits_orm.Commander.name.ilike(f'%{commander.strip()}%'))
 
     day = Deposit.uploaded_time
     if state == 'active':
