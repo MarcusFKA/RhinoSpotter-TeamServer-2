@@ -1,3 +1,17 @@
+## 2.0.51
+
+- **`docs/BETRIEB.md`: der ARR-Haken, der den Discord-Login bricht.** ARR schreibt von Haus aus
+  jeden `Location`-Header in der Antwort auf den eigenen Hostnamen um. Aus der Weiterleitung zu
+  `discord.com/oauth2/authorize` wird dann `https://<eigene domain>/oauth2/authorize` - der Browser
+  landet in der Rewrite-Regel, ist dort nicht eingeloggt und wird auf `/login` geschickt. Es sieht
+  aus, als waere der Login kaputt, dabei war der Browser nie bei Discord.
+  - Die `web.config` im IIS-Abschnitt hat jetzt
+    `<proxy preserveHostHeader="true" reverseRewriteHostInResponseHeaders="false" />`.
+  - Ein eigener Abschnitt nennt beide Stellen (Haken unter *Server Proxy Settings* **und** die
+    Zeile in der `web.config`), den Pruefweg ueber die Antwort-Header und warum es spaet auffaellt:
+    interne Weiterleitungen zeigen auf denselben Host und funktionieren auch mit dem Haken.
+  - Schrittzaehlung im IIS-Abschnitt berichtigt (zwei Schritte hiessen "5.").
+
 ## 2.0.50
 
 - **Repo aufgeraeumt.** Raus: `__init__.py` (leer, unbenutzt), `__pycache__/` und

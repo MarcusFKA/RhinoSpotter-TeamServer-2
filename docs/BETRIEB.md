@@ -308,6 +308,7 @@ IIS kann das, braucht aber zwei Erweiterungen: **URL Rewrite** und **Application
            </rule>
          </rules>
        </rewrite>
+       <proxy preserveHostHeader="true" reverseRewriteHostInResponseHeaders="false" />
      </system.webServer>
    </configuration>
    ```
@@ -335,8 +336,32 @@ IIS kann das, braucht aber zwei Erweiterungen: **URL Rewrite** und **Application
    oder eine *HTTP Redirect*-Regel auf der Backend-Website setzt, entsteht eine Schleife – IIS
    fragt den Backend-Server nach http und bekommt eine Weiterleitung auf https zurück. Nur die
    vordere Website bekommt https, die Regel `http://127.0.0.1:9001` bleibt http.
-5. **`ADMIN_PROXY` in `.env`:** IIS läuft auf derselben Maschine, der Server sieht also
+6. **`ADMIN_PROXY` in `.env`:** IIS läuft auf derselben Maschine, der Server sieht also
    `127.0.0.1`. Mit einer Firewall dazwischen entsprechend deren Adresse.
+7. **Weiterleitungen nach draußen durchlassen** – der Schritt, den man am ehesten vergisst, siehe
+   unten.
+
+**Der Haken, der den Discord-Login bricht (und jeden anderen Weg nach draußen)**
+
+ARR schreibt von Haus aus **jeden `Location`-Header in der Antwort** auf den eigenen Hostnamen um:
+aus `https://discord.com/oauth2/authorize?…` wird `https://admin.example.org/oauth2/authorize?…`.
+Der Browser folgt dieser Adresse, landet in der Rewrite-Regel, ist dort nicht eingeloggt – und der
+Server schickt ihn auf `/login`. Es sieht aus, als wäre der Login kaputt, dabei war der Browser
+nie bei Discord.
+
+Zwei Stellen, **beide** müssen stimmen:
+
+1. **IIS-Manager → Serverknoten → *Application Request Routing Cache* → *Server Proxy Settings* →
+   „Reverse rewrite host in response headers" → Haken weg → *Apply*.**
+2. Die Zeile `<proxy … reverseRewriteHostInResponseHeaders="false" />` aus der `web.config` oben.
+
+Prüfen: F12 → Netzwerk → `/discord/login` → *Antwort-Header*. Dort muss
+`location: https://discord.com/oauth2/authorize?…` stehen. Steht dort der eigene Hostname, ist
+der Haken noch drin.
+
+**Warum das erst spät auffällt:** Interne Weiterleitungen (`303 → /login`) zeigen auf denselben
+Host und funktionieren auch mit dem Haken. Nur der Discord-Login führt zu einem fremden Host –
+deshalb ist er der erste, der bricht.
 
 **Zwei Fallstricke unter IIS:**
 
