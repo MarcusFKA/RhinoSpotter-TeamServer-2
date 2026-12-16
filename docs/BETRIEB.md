@@ -102,7 +102,7 @@ Zwei Türen, zwei Adressen:
 | Port | Wofür | Wer |
 |---|---|---|
 | `9000` (`HOST`, `PORT`) | Upload-API, die RhinoSpotter im Spiel anspricht | alle Commander, muss aus dem Internet erreichbar sein |
-| `9001` (`ADMIN_HOST`, `ADMIN_PORT`) | Admin-Oberfläche | nur du |
+| `9001` (`ADMIN_HOST`, `ADMIN_PORT`) | Admin-Oberfläche | die Admins im Team |
 
 **Wichtig:** RhinoSpotter sendet nur an `https://`-Adressen (einfaches `http://` nur an
 localhost). Uvicorn selbst spricht nur http. Ein `https://` direkt auf Port 9000 ergibt
@@ -140,7 +140,14 @@ Formularen. Jeder Proxy, der `proxy_pass` kann, reicht.
 
 ### Nginx (Linux)
 
-Zwei Server-Blöcke, Zertifikate von certbot (`certbot --nginx -d …`).
+Der übliche Weg auf einem VPS. Zertifikate mit certbot:
+
+```
+sudo apt install nginx certbot python3-certbot-nginx
+sudo certbot --nginx -d deposits.example.org -d admin.example.org
+```
+
+Zwei Server-Blöcke (certbot trägt die Zertifikatspfade ein, wenn du `--nginx` benutzt).
 
 **Upload-API** – `/etc/nginx/sites-available/deposits`:
 
@@ -311,6 +318,23 @@ IIS kann das, braucht aber zwei Erweiterungen: **URL Rewrite** und **Application
    IIS-Manager → Website → *URL Rewrite* → *View Server Variables* → **Add** →
    `HTTP_X_FORWARDED_PROTO` (und, falls du eigene setzt, `HTTP_X_FORWARDED_FOR`).
    `X-Forwarded-For` setzt ARR von sich aus, `Host` bleibt durch die Rewrite-Regel erhalten.
+
+   **Alternativ ohne URL Rewrite, direkt in der `web.config`** (wenn du die Variablen lieber
+   zentral erlaubst, gehört das in die `applicationHost.config`, Abschnitt
+   `<rewrite><allowedServerVariables>`):
+
+   ```xml
+   <rewrite>
+     <allowedServerVariables>
+       <add name="HTTP_X_FORWARDED_PROTO" />
+     </allowedServerVariables>
+   </rewrite>
+   ```
+
+5. **Die Seite darf nicht selbst versuchen, https zu erzwingen.** Wenn du in IIS *Require SSL*
+   oder eine *HTTP Redirect*-Regel auf der Backend-Website setzt, entsteht eine Schleife – IIS
+   fragt den Backend-Server nach http und bekommt eine Weiterleitung auf https zurück. Nur die
+   vordere Website bekommt https, die Regel `http://127.0.0.1:9001` bleibt http.
 5. **`ADMIN_PROXY` in `.env`:** IIS läuft auf derselben Maschine, der Server sieht also
    `127.0.0.1`. Mit einer Firewall dazwischen entsprechend deren Adresse.
 
@@ -320,6 +344,17 @@ IIS kann das, braucht aber zwei Erweiterungen: **URL Rewrite** und **Application
   eigene Schema; die Rewrite-Regel auf `http://127.0.0.1:…` ist also richtig.
 - **Kein `ARR`-Caching** für die Admin-Seite einschalten – sonst liefert IIS eine veraltete
   Login-Seite aus. *Application Request Routing Cache* → *Cache configuration* → Disk cache off.
+
+**Was unter IIS anders ist als unter nginx:**
+
+- **Der Dienst läuft als eigener Windows-Benutzer** (über nssm). Die Rewrite-Regel verbindet nur
+  zu `127.0.0.1` – der Server muss also auf `127.0.0.1:9001` lauschen, nicht auf einer
+  LAN-Adresse. `ADMIN_HOST=127.0.0.1` ist dafür die richtige Einstellung.
+- **`ADMIN_PROXY=127.0.0.1`** gilt auch hier: IIS läuft auf derselben Maschine.
+- **Zeitlimits:** IIS bricht Anfragen nach 120 Sekunden ab (*Limits → Time-out*). Für die
+  Oberfläche reicht das; für die Upload-API auch, ein Upload ist ein einzelner POST.
+- **Der Server sieht IIS als `127.0.0.1`.** Ohne `X-Forwarded-For` (das ARR setzt) sähen alle
+  Admins gleich aus – deshalb nach dem Aufsetzen die Prüfung unten.
 
 ---
 

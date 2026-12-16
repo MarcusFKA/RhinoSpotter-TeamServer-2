@@ -1,3 +1,14 @@
+## 2.0.49
+
+- **`docs/BETRIEB.md`: nginx- und IIS-Anleitung ausgebaut.**
+  - nginx: Installation von nginx + certbot und der certbot-Aufruf fuer beide Namen.
+  - IIS: Servervariablen auch zentral per `allowedServerVariables` in der `web.config`,
+    und der haeufigste Fehler benannt - *Require SSL* bzw. eine HTTP-Redirect-Regel auf der
+    Backend-Website erzeugt eine Schleife, weil der Weg zu 127.0.0.1 http bleiben muss.
+    Dazu ein Abschnitt, was unter IIS anders ist (Dienst-Benutzer, `ADMIN_HOST=127.0.0.1`,
+    `ADMIN_PROXY=127.0.0.1`, IIS-Zeitlimit, `X-Forwarded-For`).
+  - Die Port-Tabelle sagt bei 9001 nicht mehr "nur du", sondern "die Admins im Team".
+
 ## 2.0.48
 
 - **`docs/BETRIEB.md`, Abschnitt "Erreichbar machen" neu** - der SSH-Tunnel war der falsche Rat
