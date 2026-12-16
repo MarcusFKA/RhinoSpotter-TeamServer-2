@@ -285,12 +285,29 @@ def include_discord():
     import deposits_discord_ui       # noqa: F401  (registers its routes on `app`)
 
 
+_STARTED = threading.Event()
+
+
+def running():
+    """True once start() has put the admin UI on its port in this process."""
+    return _STARTED.is_set()
+
+
 def start():
     """Admin UI in a daemon thread. Off, with an ERROR line, on a setting deposits_login
     refuses, when ADMIN_HOST is not a loopback/LAN address, or ADMIN_PORT is taken;
     the upload server runs on.
+
+    Called once per process: deposits_server's lifespan calls it, and a test runner that wants
+    the UI up before the upload server calls it too. A second call would put a second uvicorn on
+    the same port, and that one dies with 10048 while the first answers the port with the wrong
+    app.
     Details: docs/code.md#deposits_admin
     """
+    if _STARTED.is_set():
+        logger.info('admin UI already started in this process')
+        return
+
     if not PASSWORD:
         logger.info('admin UI off: ADMIN_PASSWORD not set in .env')
         return
@@ -314,6 +331,7 @@ def start():
                                            proxy_headers=bool(deposits_login.PROXY),
                                            forwarded_allow_ips=deposits_login.PROXY))
     threading.Thread(target=server.run, name='admin', daemon=True).start()
+    _STARTED.set()
     code = 'on' if deposits_login.TOTP_KEY else 'off'
     logger.info(f'admin UI on http://{HOST}:{PORT}/ (password: ADMIN_PASSWORD in .env, '
                 f'authenticator code {code})')
@@ -838,8 +856,10 @@ def favicon_ico():
 
 
 @app.get('/login')
-def login_page():
-    return _login_page()
+def login_page(error: str = '', done: str = ''):
+    """The login page. `error` is the reason a way in did not work (the Discord callback sends
+    the browser here with it); `done` what just happened."""
+    return _login_page(done or error)
 
 
 @app.post('/login')
@@ -2330,8 +2350,29 @@ def my_profile(request: fastapi.Request, done: str = '', error: str = ''):
         f'<label><b>Name</b><select name="commander" aria-label="Name for the new key">'
         f'{rename}</select></label>'
         f'<p class="dim">The old key stops working at once: put the new one into EDMC.</p>'
-        f'<button class="primary">Make a new key</button></form></section>'),
+        f'<button class="primary">Make a new key</button></form></section>'
+        f'{_discord_box(request, account)}'),
         '/me', admin=False, message=message or _pending_message())
+
+
+def _discord_box(request, account):
+    """The Discord part of the profile: the state of the tie and the way to it, or nothing when
+    the Discord login is switched off on this server."""
+    if not deposits_discord_login_on():
+        return ''
+
+    linked = account.discord_id or ''
+    if linked:
+        state = (f'<p>This account logs in with Discord user <code>{_e(linked)}</code>.</p>'
+                 f'<p><a class="button" href="/me/discord">Manage the Discord login</a></p>')
+    else:
+        state = ('<p>No Discord login is tied to this account yet.</p>'
+                 '<p><a class="button" href="/me/discord">'
+                 'Tie a Discord login to this account</a></p>')
+
+    return (f'<section class="box"><h2>Discord login</h2>{state}'
+            f'<p class="dim">The Discord login is a second way in: your name and password keep '
+            f'working.</p></section>')
 
 
 @app.post('/me/key')
@@ -2822,7 +2863,7 @@ def find(q: str = '', commander: str = '', state: str = '', since: str = '',
 <p class="dim">{counts}. Click a system to open it; a search opens them all.
 A deleted deposit leaves the team download and a resend does not bring it back; teammates who have
 it keep it. Undo: restore a backup.</p>{capped}{bulk}<div class="panel">{lines}</div>""",
-                 '/deposits', admin=_admin.get(None) == '')
+                 '/deposits', admin=_may_admin())
 
 
 @app.post('/deposits/{deposit_id}/delete')

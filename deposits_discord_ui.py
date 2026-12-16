@@ -745,7 +745,7 @@ def discord_login(request: fastapi.Request, next: str = '/'):
         on = deposits_discord.enabled(session)
         row = _settings_row(session)
     admin.logger.info(f'discord: login asked, enabled={on} next={next!r} '
-                      f'who={admin._admin.get(None)!r}')
+                      f'who={admin._admin.get(None)!r} sent={_sent(request)}')
     if not on:
         return admin._back('/login?error=' + urllib.parse.quote(
             'The Discord login is not set up on this server: use your account and password.'))
@@ -765,6 +765,8 @@ def discord_callback(request: fastapi.Request, code: str = '', state: str = '',
     """Discord sends the browser back here. Check the state, exchange the code, then the guild
     member and its roles: only a member with an allowed role gets a session."""
     cookie = urllib.parse.unquote(request.cookies.get(deposits_discord.STATE_COOKIE) or '')
+    admin.logger.info(f'discord: callback code={bool(code)} error={error!r} '
+                      f'sent={_sent(request)} state_cookie={bool(cookie)}')
     if error:
         return admin._back('/login?error=' + urllib.parse.quote(
             f'Discord said no: {error_description or error}'))
@@ -780,6 +782,7 @@ def discord_callback(request: fastapi.Request, code: str = '', state: str = '',
     # A round trip started from a profile ties this Discord user to the account that started it:
     # it never makes an account of its own (that was how a second account appeared).
     tie_account = deposits_discord.tie_of(request, state)
+    admin.logger.info(f'discord: callback tie_of={tie_account!r} next={next!r}')
 
     with deposits_orm.SessionFactory() as session:
         row = _settings_row(session)
@@ -789,15 +792,24 @@ def discord_callback(request: fastapi.Request, code: str = '', state: str = '',
 
         if tie_account is not None:
             # Started from /me/discord: the account is the one that started it, not a new one.
-            # The code is NOT exchanged here: it can be used once only, and /me/discord/done
-            # exchanges it (a second exchange answered `invalid_grant`, which looked like Discord
-            # refusing a wrong code).
-            response = admin._back('/me/discord/done?code=' + urllib.parse.quote(code)
-                                   + '&state=' + urllib.parse.quote(state))
-            deposits_discord.drop_tie(response)
+            # The code is exchanged right here (a second exchange answered `invalid_grant`, which
+            # looked like Discord refusing a wrong code) and the tie form is rendered in this
+            # very answer - no redirect to /me/discord/done: that redirect was answered but never
+            # followed by the browser, and the member landed on /login instead.
+            logger.info(f'discord: tie, exchanging the code (account {tie_account})')
+            tied_id, tied_name, tied_roles, problem = _discord_who(code, row, session)
+            logger.info(f'discord: tie, code exchanged: id={tied_id!r} problem={problem!r}')
+            if problem is not None:
+                return admin._back('/me/discord?error=' + urllib.parse.quote(problem))
+            tie = (tie_account, tied_id, tied_name, tied_roles)
+            # The page for the member that started the tie: same answer, no second request.
+            response = _tie_answer(request, tie)
+            logger.info(f'discord: tie, page rendered for account {tie_account}')
 
             return response
 
+        # A tie from the profile is decided above (the code is spent there): only a login goes
+        # on from here.
         token, problem = deposits_discord.exchange_code(row, code)
         if token is None:
             return admin._back('/login?error=' + urllib.parse.quote(
@@ -878,19 +890,30 @@ def discord_callback(request: fastapi.Request, code: str = '', state: str = '',
     # (apply_roles runs above), which is exactly the member who must be asked. Only the login of
     # account "--" itself goes straight on now. A login started from the profile already knows
     # its account: it goes on to /me/discord/done instead.
-    if not next.startswith('/me/discord/done') and account_id != deposits_orm.ACCOUNT_SYSTEM[0]:
-        next = '/discord/start'
+    # The welcome page is rendered here instead of a redirect to /discord/start: the redirect
+    # was answered but never followed by the browser (a Set-Cookie on it was not taken), and the
+    # page after the login has to come up.
+    welcome = (not next.startswith('/me/discord/done')
+               and account_id != deposits_orm.ACCOUNT_SYSTEM[0])
 
     # The side bar of the pages this module renders reads the login from `_admin`, and this view
     # is one of the open paths (a visitor without a session starts the login here): put the
     # session's name there, or /discord/start would see nobody and send the browser to /login.
     admin._admin.set(account.name)
     admin.logger.info(f'discord: back to {next!r} as {account.name!r} '
-                      f'cookie={token_value[:8]} user={user_id}')
+                      f'cookie={token_value[:8]} user={user_id} welcome={welcome}')
 
-    response = admin._back(next)
-    deposits_auth.set_cookie(response, token_value)
+    if welcome:
+        response = _welcome(account.name, done, '', request)
+    else:
+        response = admin._back(next)
+    # deposits_login.COOKIE, not deposits_auth.SESSION_COOKIE: the guard reads the session from
+    # the login module's cookie. The other name was a cookie the UI never looks at - the browser
+    # was sent to /discord/start without a session and landed on /login.
+    admin._with_cookie(request, response, admin.deposits_login.COOKIE, token_value,
+                       admin.deposits_login.SESSION_S)
     response.delete_cookie(deposits_discord.STATE_COOKIE, path='/')
+    deposits_discord.drop_tie(response)
     deposits_discord.pending_cookie(response, user_id, roles)
 
     return response
@@ -990,11 +1013,30 @@ def _discord_who(code, row, session):
     return user_id, user_name, roles, None
 
 
-def _tie_page(request, error='', done='', asked=True):
+def _tie_answer(request, tie):
+    """The answer to a tie started from the profile: the confirmation page in this very
+    response, with the Discord user in the ticket cookie. No redirect - that redirect was
+    answered but never followed, and the member landed on /login instead."""
+    response = _tie_page(request, account_id=tie[0])
+    deposits_discord.ticket_cookie(response, tie[1], tie[2], tie[3])
+    response.delete_cookie(deposits_discord.STATE_COOKIE, path='/')
+    deposits_discord.drop_tie(response)
+
+    return response
+
+
+def _tie_page(request, error='', done='', asked=True, account_id=None):
     """The tie form: the Discord login has been confirmed by Discord (and is in a ticket cookie);
-    the member types its own password once more, then the tie is made."""
+    the member types its own password once more, then the tie is made.
+
+    `account_id` is for the callback, which builds this page in the very answer that carries the
+    session cookie: there the guard saw no session and set request.state.account_id to the system
+    account, so the page asked that one for a password and said "no password yet"."""
+    if account_id is None:
+        account_id = request.state.account_id
+
     with deposits_orm.SessionFactory() as session:
-        account = session.get(deposits_orm.Account, request.state.account_id)
+        account = session.get(deposits_orm.Account, account_id)
         if account is None:
             return admin._back('/login')
         name = account.name
@@ -1010,6 +1052,7 @@ def _tie_page(request, error='', done='', asked=True):
 <p>Discord has confirmed who you are. One more step, so that nobody at an open browser can tie
 its own Discord login to this account: type <b>your password</b> for {admin._e(name)}.</p>
 <form method="post" action="/me/discord/done" class="acts">
+<input type="hidden" name="csrf" value="{admin._e(admin.deposits_login.csrf_of(request))}">
 <label for="password" class="dim">Your password</label>
 <input id="password" name="password" type="password" autocomplete="current-password">
 <button class="primary">Tie this Discord login to {admin._e(name)}</button>
@@ -1155,6 +1198,11 @@ def me_discord_unlink(request: fastapi.Request):
         'The Discord login is no longer tied to this account.'))
 
 
+def _sent(request):
+    """The cookies the browser sent, by name only (a value is never logged)."""
+    return sorted(name for name in request.cookies)
+
+
 # --- the first login: "do you already have an account here?" --------------
 
 @admin.app.get('/discord/start')
@@ -1163,7 +1211,8 @@ def discord_start(request: fastapi.Request, error: str = ''):
     may have one here already (with its deposits and its password). One field asks for that name;
     "skip" goes on to the server."""
     discord_id, roles = deposits_discord.pending(request)
-    admin.logger.info(f'discord: start pending={discord_id} who={admin._admin.get(None)!r}')
+    admin.logger.info(f'discord: start pending={discord_id} who={admin._admin.get(None)!r} '
+                      f'sent={_sent(request)}')
     if discord_id is None:
         return admin._back('/')
 
@@ -1177,6 +1226,13 @@ def discord_start(request: fastapi.Request, error: str = ''):
         done = deposits_discord.apply_roles(session, account, roles)
         session.commit()
 
+    return _welcome(name, done, error)
+
+
+
+def _welcome(name, done, error='', request=None):
+    """The page after a Discord login: is there an account of its own to tie it to? `request`
+    picks the side bar (the role of the account that came in), None the admin one."""
     problem = f'<p class="bad">{admin._e(error)}</p>' if error else ''
     taken = (f'<p class="dim">You are <b>{admin._e(name)}</b> here now.</p>')
     extra = ''
@@ -1204,7 +1260,7 @@ with its names, its deposits and its password. If not, just go on.</p>
 <a href="/me/discord">tie this Discord login to that account from your profile</a> - the way that
 works even when this page did not come up.</p>
 <p class="dim">Your password still works: the Discord login is a second way in, not a replacement.</p>
-""", '/discord')
+""", '/discord', request)
 
 
 def _otpauth(name, secret):
@@ -1637,7 +1693,10 @@ def discord_link(request: fastapi.Request):
     logger.info(f'discord: {discord_id} linked to account {name!r} by the member itself')
     response = admin._back('/?done=' + urllib.parse.quote(
         f'Your Discord login is now tied to {name}.'))
-    deposits_auth.set_cookie(response, token_value)
+    # deposits_login.COOKIE (rs_admin), not deposits_auth.SESSION_COOKIE (rhino_session): the
+    # guard reads the session from the login module's cookie. Same fault as in the callback.
+    admin._with_cookie(request, response, admin.deposits_login.COOKIE, token_value,
+                       admin.deposits_login.SESSION_S)
     deposits_discord.drop_pending(response)
 
     return response

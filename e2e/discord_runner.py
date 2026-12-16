@@ -32,6 +32,13 @@ if (OUT / 'd.db').exists():
     (OUT / 'd.db').unlink()
 
 os.environ['DEPOSITS_ENV'] = str(env_file)
+# The admin port and the password go in the environment too, not only in the file: an earlier
+# import of deposits_config in this process (it reads DEPOSITS_ENV once, at import) would keep
+# 9001 and the production password, and the admin UI would bind 9001 beside the running one.
+os.environ['ADMIN_PORT'] = '9191'
+os.environ['ADMIN_HOST'] = '127.0.0.1'
+os.environ['ADMIN_PASSWORD'] = 'ein sehr langes Passwort'
+os.environ['REGISTRATION_MODE'] = 'invite'
 os.environ['DEPOSITS_DB'] = str(OUT / 'd.db')
 os.environ['PW'] = 'ein sehr langes Passwort'
 # 'invite': the suite registers one account the normal way (invitation code + approval), the
@@ -45,23 +52,7 @@ os.chdir(ROOT)
 
 import uvicorn                                                        # noqa: E402
 
-# On Windows a bind fails with 10048 while a socket of an earlier run is still in TIME_WAIT on
-# that port - the admin UI's own port right after a run that ended a moment ago. Uvicorn binds
-# without SO_REUSEADDR; this replaces its bind with one that sets it first. A port something is
-# really listening on still fails (that needs SO_REUSEPORT, which is not set here).
-import asyncio                                                        # noqa: E402
 import http.server                                                    # noqa: E402
-import socket                                                         # noqa: E402
-
-
-def _bind_socket(self):
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.bind((self.host, self.port))
-    return sock
-
-
-uvicorn.Config.bind_socket = _bind_socket
 http.server.ThreadingHTTPServer.allow_reuse_address = True
 
 import fake_discord                                                   # noqa: E402
@@ -75,12 +66,20 @@ import subprocess                                                      # noqa: E
 
 
 def _listening(port):
-    """True when something really listens on `port` (TIME_WAIT sockets do not count)."""
-    found = subprocess.run(['netstat', '-ano'], capture_output=True, text=True).stdout
-    for line in found.splitlines():
+    """True when something really listens on `port` (TIME_WAIT sockets do not count).
+
+    The state is the third column, not the fourth: netstat of a German Windows says ABHÖREN where
+    an English one says LISTENING, and the local address has no space in it. Checked against a
+    socket of our own that listens."""
+    # bytes, not text: a German Windows prints ABHÖREN in its own code page (the Ö is one byte);
+    # text=True decoded it as UTF-8 and made "ABH?REN" of it, so a listener read as free.
+    found = subprocess.run(['netstat', '-ano'], capture_output=True).stdout
+    for line in found.decode('cp850', errors='replace').splitlines():
         parts = line.split()
-        if len(parts) >= 4 and parts[1].endswith(f':{port}') and parts[3] == 'LISTENING':
-            return True
+        if len(parts) >= 4 and parts[0] == 'TCP' and parts[1].endswith(f':{port}'):
+            state = parts[3].upper()
+            if state in ('LISTENING', 'ABHÖREN', 'ABHOEREN'):
+                return True
 
     return False
 
@@ -96,6 +95,21 @@ for _port in (9190, 9191):
 config = uvicorn.Config(deposits_server.app, host='127.0.0.1', port=9190, log_level='warning')
 server = uvicorn.Server(config)
 threading.Thread(target=server.run, daemon=True).start()
+
+# The admin UI is started here, not through deposits_admin.start(): in this process the upload
+# server's lifespan calls that one too, and the second uvicorn on 9191 died with 10048 while the
+# first answered 9191 with the upload app. Both servers keep their own port this way.
+for _ in range(120):
+    try:
+        with urllib.request.urlopen('http://127.0.0.1:9190/health', timeout=1):
+            break
+    except Exception:
+        time.sleep(0.25)
+
+# deposits_admin.start() is called right here, before the upload server's lifespan can call it
+# (the lifespan calls it on its own, and a second uvicorn on 9191 then dies with 10048 while the
+# first answers 9191 with the upload app). This call is what puts the admin UI on 9191.
+import deposits_admin                                                # noqa: E402,F811
 deposits_admin.start()
 
 for _ in range(120):

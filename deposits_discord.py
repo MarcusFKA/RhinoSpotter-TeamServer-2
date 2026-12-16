@@ -408,7 +408,10 @@ TIE_MAX_AGE_S = STATE_MAX_AGE_S
 
 
 def tie_cookie(response, state, account_id):
-    value = json.dumps({'state': state, 'account': int(account_id)}, separators=(',', ':'))
+    # Quoted like every other cookie value here: the raw JSON has commas, and those reach the
+    # client as \054 - tie_of() then cannot read it and the round trip looks like a plain login.
+    value = urllib.parse.quote(json.dumps({'state': state, 'account': int(account_id)},
+                                          separators=(',', ':')))
     response.set_cookie(TIE_COOKIE, value, max_age=TIE_MAX_AGE_S, httponly=True,
                         samesite='lax', path='/', secure=deposits_auth.SESSION_SECURE)
 
@@ -422,7 +425,7 @@ def tie_of(request, state):
         return None
 
     try:
-        data = json.loads(raw)
+        data = json.loads(urllib.parse.unquote(raw))
         if not hmac.compare_digest(str(data.get('state', '')), state):
             return None
 
@@ -444,8 +447,11 @@ TICKET_MAX_AGE_S = 600
 
 
 def ticket_cookie(response, user_id, user_name, roles):
-    value = json.dumps({'id': str(user_id), 'name': user_name or '',
-                        'roles': [str(r) for r in roles or []]}, separators=(',', ':'))
+    # Quoted like the other cookie values here (the commas of the JSON would reach the client
+    # as \054 and the ticket could not be read back).
+    value = urllib.parse.quote(json.dumps({'id': str(user_id), 'name': user_name or '',
+                                           'roles': [str(r) for r in roles or []]},
+                                          separators=(',', ':')))
     response.set_cookie(TICKET_COOKIE, value, max_age=TICKET_MAX_AGE_S, httponly=True,
                         samesite='lax', path='/', secure=deposits_auth.SESSION_SECURE)
 
@@ -459,7 +465,7 @@ def ticket(request):
         return None
 
     try:
-        data = json.loads(raw)
+        data = json.loads(urllib.parse.unquote(raw))
 
         return str(data['id']), str(data.get('name') or ''), [str(r) for r in data.get('roles') or []]
     except (ValueError, TypeError, KeyError):

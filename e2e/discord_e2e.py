@@ -89,13 +89,30 @@ class Browser:
                 self.cookies[name] = value
 
 
-# No cookie processor and no redirect handler: the test keeps the cookies itself (Browser) and
-# follows a redirect only where it means to, so a 303 arrives as a 303.
-OPENER = urllib.request.build_opener()
+# No cookie processor: the test keeps the cookies itself (Browser). The redirect handler is
+# replaced by one that does not follow: urllib's own follows a 303 and, following it, drops the
+# Set-Cookie of the redirect - the login POST looked like a plain 200 and no session was made.
+# A 303 arrives here as a 303 (an HTTPError), and `call` reads its Set-Cookie like any other.
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect())
 
 
 def client():
     return Browser()
+
+
+def path_of(url):
+    """The path (with query) of an absolute URL; a relative one is taken as it is."""
+    if '://' not in url:
+        return url
+
+    rest = url.split('://', 1)[1]
+
+    return '/' + rest.split('/', 1)[1] if '/' in rest else '/'
 
 
 def call(op, path, form=None, base=ADMIN):
@@ -110,10 +127,33 @@ def call(op, path, form=None, base=ADMIN):
         with OPENER.open(request, timeout=30) as answer:
             body = answer.read().decode()
             op.keep(answer)
+            # A 303 (sent after a form) is followed the way a browser follows it: the page it
+            # points to is the answer this call hands back. Only 303: a GET that answers 303 is
+            # a page that only wants to say "this way", and start_login reads its Location.
+            target = answer.headers.get('location')
+            if answer.status == 303 and request.get_method() == 'POST' and target:
+                return call(op, path_of(target), base=base)
             return answer.status, body, answer.url
     except urllib.error.HTTPError as exc:
         op.keep(exc)
-        return exc.code, exc.read().decode()[:600], base + path
+        where = exc.headers.get('location') if exc.headers is not None else None
+        if exc.code == 303 and request.get_method() == 'POST' and where:
+            # The Location of a 303 is the way to the page that follows the form: the test
+            # follows it like a browser does, with the cookies it just kept.
+            return call(op, path_of(where), base=base)
+        # Any other redirect is the page's own way of saying "go here": the caller reads the
+        # Location from the url this returns (start_login does), the body is empty.
+        return exc.code, exc.read().decode()[:600], where or (base + path)
+
+
+def shown_page(op, path, form=None):
+    """The page at `path`, also when the server first answers "go to the login" (303): a browser
+    follows that, and so does this. Returns (status, page) of the page that is shown."""
+    status, body, url = call(op, path, form)
+    if status == 303:
+        return call(op, path_of(url))[:2]
+
+    return status, body
 
 
 def token(page):
@@ -224,16 +264,6 @@ def _existing_account(admin_op, csrf, name, password):
     return code
 
 
-def path_of(url):
-    """The path (with query) of an absolute URL; a relative one is taken as it is."""
-    if '://' not in url:
-        return url
-
-    rest = url.split('://', 1)[1]
-
-    return '/' + rest.split('/', 1)[1] if '/' in rest else '/'
-
-
 def start_login(op):
     """Open /discord/login and follow Discord's redirect back to the callback, as a browser
     does. Returns the callback's (status, page)."""
@@ -243,22 +273,27 @@ def start_login(op):
     # in the same browser must behave like one in a browser that was already on the server.
     status, page, url = call(op, '/discord/login')
     target = path_of(url)
-    print('DEBUG_LOGIN', status, url[:50], '|', target[:50], '|',
-          list(op.cookies))
-    print('DEBUG_TARGET', status, target[:70], '|',
-          page[page.find('<main'):][:70].replace('\n', ' '),
-          list(op.cookies))
-    status, page, url = call(op, target)
+    # The way to the Discord page of this test is the fake Discord: what /discord/login sent the
+    # browser to (its Location), not the page the browser landed on - the fake answers with the
+    # code and the callback. A browser goes there by itself.
+    # The fake Discord's own address is not the admin UI: a redirect it answers (to the callback)
+    # is a path on the server, which the next call takes.
+    status, page, url = call(op, target, base=FAKE)
     # The callback answers with a redirect to the page after the login; a browser follows it.
     follow = path_of(url)
-    # A redirect back to the callback itself is no page: it only repeats the same step.
-    if follow.rstrip('/') == target.rstrip('/') or 'discord/callback' in follow:
-        return status, page, url
+    # The callback is the step that swaps the code for a session - a code is good only once, so
+    # it is followed here, once, and not again further down. A callback that only redirects back
+    # to itself (a refused login) is no page: that answer is what the test reads.
+    if 'discord/callback' in follow:
+        status, page, url = call(op, follow)
+        again = path_of(url)
+        if 'discord/callback' in again:
+            return status, page, url
+        follow = again
 
     status, page, url = call(op, follow)
     print('DEBUG_STEP', follow[:40], '->', path_of(url)[:40], status,
-          page[page.find('<main'):][:90].replace('\n', ' '),
-          [(c.name, c.value[:12]) for c in op.handlers[-2].cookiejar])
+          page[page.find('<main'):][:70].replace('\n', ' '))
     # The page after the login may redirect once more (a Discord account that is an admin goes
     # on to its own pages): a browser follows that too.
     again = path_of(url)
@@ -276,7 +311,7 @@ fake_setup(user={'id': '700000000000000010', 'username': 'guest', 'global_name':
            roles=['800000000000000003'])
 guest = client()
 status2, page2, _ = start_login(guest)
-status3, after, _ = call(guest, '/')
+status3, after = shown_page(guest, '/')
 check(6, 'No access' in page2 and 'Log in' in after,
       'a Discord user without an allowed role gets no session')
 
@@ -287,7 +322,7 @@ kay = client()
 status2, page2, url2 = start_login(kay)
 print('DEBUG7C', status2, url2[:40], page2[page2.find('<main'):][:130].replace('\n', ' '),
       list(kay.cookies))
-status3, after, _ = call(kay, '/')
+status3, after = shown_page(kay, '/')
 print('DEBUG7D', status3, after[after.find('<main'):][:130].replace('\n', ' '))
 check(7, 'My deposits' in after or 'My profile' in after,
       'a Discord user with the allowed role is logged in (first login makes the account)')
@@ -364,7 +399,7 @@ fake_setup(user={'id': '700000000000000050', 'username': 'neuprofil', 'global_na
 newcomer = client()
 status, welcome, _ = start_login(newcomer)
 status, page, _ = call(newcomer, '/discord/link', {'csrf': token(welcome), 'skip': '1'})
-status, home, _ = call(newcomer, '/')
+status, home = shown_page(newcomer, '/')
 status, accounts_page, _ = call(admin_op, '/accounts')
 import sqlite3 as _sq31
 _count = _sq31.connect(os.environ['DEPOSITS_DB']).execute(
@@ -393,8 +428,11 @@ check(29, status == 200 and status2 == 200 and 'Discord login' in profile
 # --- 14) tying to an existing account needs its password
 with_deposits = _existing_account(admin_op, admin_csrf, 'Marcus-Old', 'a long password 1')
 marcus = client()
-status, page, url = call(marcus, '/discord/login')
-status, welcome, _ = call(marcus, '/discord/start')
+# The whole way a browser goes: /discord/login sends it to Discord, Discord back to the callback,
+# the callback sets the session and goes on to /discord/start - the page that asks.
+status, welcome, url = start_login(marcus)
+if 'discord/start' not in path_of(url):
+    status, welcome, url = call(marcus, '/discord/start')
 status, page, _ = call(marcus, '/discord/link', {'csrf': token(welcome), 'name': 'Marcus-Old',
                                                  'password': 'wrong password'})
 bad = re.search(r'class="bad">([^<]*)<', page)
@@ -405,23 +443,27 @@ check(14, 'do not match' in page,
 # --- 15) with the right password the login moves to the existing account
 status, page, _ = call(marcus, '/discord/link', {'csrf': token(welcome), 'name': 'Marcus-Old',
                                                  'password': 'a long password 1'})
-status, home, _ = call(marcus, '/')
+status, home = shown_page(marcus, '/')
 status, accounts, _ = call(admin_op, '/accounts')
 check(15, 'Marcus-Old' in home and 'Marcus-Old' in accounts,
       'the right password ties the Discord login to the account that was there before')
 
 # --- 16) a forged state is refused
 evil = client()
-status, page, _ = call(evil, '/discord/callback?code=fake-code&state=forged|/')
-status2, after, _ = call(evil, '/')
+status, page, where = call(evil, '/discord/callback?code=fake-code&state=forged|/')
+# The callback answers with a redirect to the login page, where the reason is shown: the
+# Location carries it (/login?error=...).
+if status == 303:
+    status, page, _ = call(evil, path_of(where))
+status2, after = shown_page(evil, '/')
 check(16, 'did not come back from this browser' in page and 'Log in' in after,
-      'a callback without the state cookie is refused')
+      f'a callback without the state cookie is refused [{page[page.find("<main"):][:90]}]')
 
 # --- 17) Discord refusing the code is reported
 fake_fail('token')
 unlucky = client()
 status2, page2, _ = start_login(unlucky)
-status3, after, _ = call(unlucky, '/')
+status3, after = shown_page(unlucky, '/')
 check(17, 'Discord refused the login' in page2 and 'Log in' in after,
       'a refused code is reported and no session is made')
 
@@ -438,7 +480,8 @@ before = len(hook_messages())
 import os as _os
 import sqlite3 as _sqlite3
 _conn = _sqlite3.connect(_os.environ['DEPOSITS_DB'])
-key = _conn.execute("select access_key from commander where name = 'Lea'").fetchone()[0]
+_lea = _conn.execute("select access_key from commander where name = 'Lea'").fetchone()
+key = _lea[0] if _lea else None
 _conn.close()
 # Every find starts private (the default of the account): the find is shared with the group
 # after the upload, or the group webhook has nothing to hear (the privacy case is check 23).
