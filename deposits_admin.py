@@ -1041,7 +1041,7 @@ def _service_state():
     """(unit dir, unit path, running, enabled, error) for this machine: systemd here, and whether
     the unit exists. `error` says why the page cannot help on this system, '' when it can."""
     if os.name == 'nt':
-        return '', '', False, False, 'Windows: use nssm (nssm install rhinospotter) or sc.exe create'
+        return '', '', False, False, 'Windows: no systemd here; the steps below use nssm'
     if not os.path.isdir('/run/systemd/system'):
         return '', '', False, False, 'no systemd on this machine: run_server.sh under your own supervisor'
 
@@ -1070,12 +1070,21 @@ def _service_unit():
     """The unit file for this installation, as text."""
     folder = _service_folder()
     if os.name == 'nt':
-        # systemd only exists on Linux; a Windows path in a unit file would be nonsense.
-        return ('# This server runs on Windows: systemd is not there.\n'
-                '# Use nssm: nssm install rhinospotter "' + folder + '\\run_server.bat"\n'
-                '#         nssm set rhinospotter AppDirectory "' + folder + '"\n'
-                '#         nssm set rhinospotter Start SERVICE_AUTO_START\n'
-                '#         nssm start rhinospotter\n')
+        # systemd only exists on Linux; a Windows path in a unit file would be nonsense. Windows
+        # needs a program that keeps a plain console program running as a service: nssm.
+        return (f'# Windows: no systemd here. Windows itself starts a service by calling an .exe;\n'
+                f'# a batch file like run_server.bat cannot be one. nssm is the small helper that\n'
+                f'# does it (free, no installer, one .exe).\n'
+                f'#\n'
+                f'# 1. Download nssm from https://nssm.cc/download and unpack it.\n'
+                f'# 2. In an admin command prompt, in the nssm folder (win64):\n'
+                f'nssm install rhinospotter "{folder}\\run_server.bat"\n'
+                f'nssm set rhinospotter AppDirectory "{folder}"\n'
+                f'nssm set rhinospotter Start SERVICE_AUTO_START\n'
+                f'nssm set rhinospotter AppStopMethodConsole 30000\n'
+                f'nssm start rhinospotter\n'
+                f'#\n'
+                f'# Check: sc query rhinospotter   |   Remove: nssm remove rhinospotter confirm\n')
     try:
         import pwd
 
@@ -1134,6 +1143,20 @@ def _service_line():
             '</div></section>')
 
 
+def _service_foot():
+    """The last line of the service page: what to do before the service starts, per system."""
+    if os.name == 'nt':
+        return ('Close the window with the server you started by hand first, or the service finds '
+                'port 9000 taken. The service then starts at boot, without anyone logging in; '
+                '<span class="mono">sc query rhinospotter</span> shows whether it runs. After an '
+                'update: <span class="mono">nssm restart rhinospotter</span>.')
+
+    return ('After <span class="mono">enable --now</span> the server starts at boot without a '
+            'login. Stop the one started by hand first, or it holds the port: '
+            f'<span class="mono">systemctl stop {_e(SERVICE_NAME)}</span> is the service, the '
+            'manual one ends with Ctrl+C in its window.')
+
+
 def _service_page(request: fastapi.Request):
     """`/service`: the unit file of this installation and the commands, for the main login."""
     unit_dir, path, running, enabled, error = _service_state()
@@ -1143,7 +1166,15 @@ def _service_page(request: fastapi.Request):
 
     if error:
         head = f'<p class="bad">{_e(error)}</p>'
-        tail = ''
+        if os.name == 'nt':
+            tail = ('<p class="dim">On Windows there is no systemd and no unit file. A batch file '
+                    'cannot be a service by itself, so the steps below use nssm, a small free '
+                    'helper that keeps <span class="mono">run_server.bat</span> running as a '
+                    'service and starts it at boot.</p>')
+        else:
+            tail = ('<p class="dim">This machine has no systemd: run '
+                    '<span class="mono">run_server.sh</span> under the supervisor you use '
+                    '(s6, runit, supervisord, or a container entrypoint).</p>')
     else:
         if not os.path.exists(path):
             head = (f'<p>This installation is not a service yet. A reboot or a closed session ends '
@@ -1161,15 +1192,12 @@ def _service_page(request: fastapi.Request):
 
     return _page('Service', f"""
 <section class="box"><h2>Run as a service</h2>{head}{tail}</section>
-<section class="box"><h2>The unit file</h2>
+<section class="box"><h2>{'The steps' if os.name == 'nt' else 'The unit file'}</h2>
 <p class="dim">Written for this installation: folder and user are taken from the running server.</p>
 <pre class="mono">{_e(unit)}</pre></section>
-<section class="box"><h2>The commands</h2>
-<pre class="mono">{_e(commands)}</pre>
-<p class="dim">After <span class="mono">enable --now</span> the server starts at boot without a
-login. Stop the one started by hand first, or it holds the port:
-<span class="mono">systemctl stop {_e(SERVICE_NAME)}</span> is the service, the manual one ends with
-Ctrl+C in its window.</p></section>""", '/service', admin=True)
+<section class="box"><h2>{'Nothing else' if os.name == 'nt' else 'The commands'}</h2>
+<pre class="mono">{_e(commands) if not os.name == 'nt' else 'sc query rhinospotter'}</pre>
+<p class="dim">{_service_foot()}</p></section>""", '/service', admin=True)
 
 
 @app.get('/service')

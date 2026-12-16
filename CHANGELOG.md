@@ -1,3 +1,12 @@
+## 2.0.40
+
+- Seite `/service` auf **Windows** verstaendlich: Windows startet einen Dienst, indem es eine
+  `.exe` aufruft - eine Batchdatei wie `run_server.bat` kann das nicht. Die Seite nennt jetzt
+  `nssm` mit allen Schritten (Download, `nssm install`, `AppDirectory`, `SERVICE_AUTO_START`,
+  `AppStopMethodConsole`, `nssm start`), statt nur "use nssm" zu sagen. Der Schluss-Hinweis redet
+  auf Windows nicht mehr von `systemctl`, sondern von `sc query` und `nssm restart`.
+- Ohne systemd (und nicht Windows) nennt die Seite den eigenen Supervisor statt der Unit.
+
 ## 2.0.39
 
 - **Neue Seite `/service`** (nur Haupt-Login, aus dem Control room erreichbar): zeigt, ob diese
