@@ -428,7 +428,8 @@ async def guard(request, call_next):
     # session and the pending cookie, but a member who opens it without one used to be sent to
     # /login - and that is the page with the name and password fields.
     is_open = (path in ('/login', '/login/code', '/join', '/favicon.svg', '/favicon.ico',
-                        '/discord/login', '/discord/callback', '/discord/start')
+                        '/discord/login', '/discord/callback', '/discord/start',
+                        '/clear-cookies')
                or path.startswith(links))
     who = None
 
@@ -851,6 +852,9 @@ def _with_cookie(request, response, name, token, seconds):
 # Cookie names an earlier build of this UI set: a browser may still carry them, and a stale one
 # was sent along with the session (the live report: rhino_session, rs_admin, rs_auth at once).
 OLD_COOKIES = ('rhino_session', 'rs_auth')
+# Everything this UI has ever set, for /clear-cookies (the Discord cookies included).
+_OLD_ALL = ('rhino_session', 'rs_auth', 'rs_discord_state', 'rs_discord_tie',
+            'rs_discord_ticket', 'rs_discord_pending')
 
 
 def _drop_old_cookies(response):
@@ -947,6 +951,20 @@ def logout(request: fastapi.Request):
 
     response = _back('/login')
     response.delete_cookie(deposits_login.COOKIE)
+
+    return response
+
+
+@app.get('/clear-cookies')
+def clear_cookies():
+    """Expire every cookie this UI ever set and go back to the login page. Needed after an
+    update that renamed the session cookie: a browser that still carries the old one sends it
+    along, and the guard sees no live session (it landed on /login although the new cookie was
+    right). Reachable without a session, like /login."""
+    response = _back('/login?done=' + urllib.parse.quote(
+        'Cookies cleared. Please log in again.'))
+    for name in (deposits_login.COOKIE, deposits_login.CODE_COOKIE, *_OLD_ALL):
+        response.delete_cookie(name, path='/')
 
     return response
 

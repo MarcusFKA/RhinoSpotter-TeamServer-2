@@ -1,3 +1,9 @@
+## 2.0.35
+
+- Neue Seite `/clear-cookies` (ohne Sitzung erreichbar): sie laesst alle Cookies dieser UI
+  ablaufen (`rs_admin`, `rs_admin_code`, `rhino_session`, `rs_auth` und die vier Discord-Cookies)
+  und geht zurueck zum Login. Fuer Browser, die noch Cookies aus einer aelteren Fassung tragen.
+
 ## 2.0.34
 
 - Der Login und der Discord-Callback loeschen die Sitzungs-Cookies frueherer Fassungen
