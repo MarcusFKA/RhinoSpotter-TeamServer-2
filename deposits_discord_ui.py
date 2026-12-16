@@ -918,7 +918,11 @@ def discord_callback(request: fastapi.Request, code: str = '', state: str = '',
     # page: the answer here is a redirect with the session cookie, nothing more. (Rendering the
     # page in this answer put the session cookie and the page in the same response - and a browser
     # that does not take a cookie out of that answer ends up on /login, the user's report.)
-    response = admin._back('/discord/start' if welcome else next)
+    # Not a redirect: the browser is already in the answer of the Discord page, and its cookie
+    # has to be set in the answer to a GET the browser made itself. So the page is rendered here,
+    # with the cookie in the same answer (that was never the problem - the redirect was).
+    response = _welcome(account.name, done, '', request, asked=welcome) if welcome \
+        else admin._back(next)
     # deposits_login.COOKIE, not deposits_auth.SESSION_COOKIE: the guard reads the session from
     # the login module's cookie. The other name was a cookie the UI never looks at - the browser
     # was sent to /discord/start without a session and landed on /login.

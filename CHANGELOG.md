@@ -1,3 +1,14 @@
+## 2.0.33
+
+- Der Discord-Callback leitet nicht mehr auf `/discord/start` um (2.0.32), sondern liefert die
+  Seite nach dem Login wieder selbst aus, mit dem Sitzungs-Cookie in derselben Antwort. Grund: der
+  Browser kommt aus dem Discord-Fenster mit einem GET zurueck; eine 303 auf eine andere Seite
+  landet in Edge ohne die Sitzung und damit auf `/login` - und `/` danach ist eingeloggt, weil das
+  Cookie aus der Antwort der umgeleiteten Seite dann doch ankommt. Die Seite selbst war nie das
+  Problem (live geprueft: 200, "You are logged in.").
+- Die Frage "Have you been on this team server before?" erscheint nur noch, wenn der Browser sie
+  noch nicht beantwortet hat (Pending-Cookie).
+
 ## 2.0.32
 
 - Der Discord-Callback rendert die Seite nach dem Login nicht mehr selbst, sondern schickt den
