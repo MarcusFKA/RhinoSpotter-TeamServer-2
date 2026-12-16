@@ -843,7 +843,11 @@ def _with_cookie(request, response, name, token, seconds):
     # secure only when the browser really came over https: behind a proxy the request's own
     # scheme says http, and a cookie marked secure would never be sent back.
     scheme = request.headers.get('x-forwarded-proto') or request.url.scheme
-    response.set_cookie(name, token, max_age=seconds, httponly=True, samesite='strict',
+    # Lax, not Strict: after the Discord round trip the browser comes from discord.com and is
+    # sent on with a 303 to this server - Edge then did not send a Strict cookie along and
+    # landed on /login (a reload of / was logged in). Lax still keeps the cookie off foreign
+    # POSTs, and the form guard compares the session itself, not the site.
+    response.set_cookie(name, token, max_age=seconds, httponly=True, samesite='lax', path='/',
                         secure=scheme == 'https')
 
     return response

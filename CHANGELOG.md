@@ -1,3 +1,11 @@
+## 2.0.36
+
+- Das Sitzungs-Cookie (`rs_admin`) wird mit `SameSite=lax` und `Path=/` gesetzt statt `strict`.
+  Nach dem Discord-Rueckweg kommt der Browser von discord.com und wird mit einem 303
+  weitergeschickt; Edge schickte ein Strict-Cookie dabei nicht mit und landete auf `/login`,
+  waehrend ein Neuladen von `/` eingeloggt war (die Meldung des Nutzers). Lax haelt das Cookie
+  weiter von fremden POSTs fern; der Formularschutz vergleicht die Sitzung selbst.
+
 ## 2.0.35
 
 - Neue Seite `/clear-cookies` (ohne Sitzung erreichbar): sie laesst alle Cookies dieser UI
