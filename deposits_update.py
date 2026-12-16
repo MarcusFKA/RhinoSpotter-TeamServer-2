@@ -23,7 +23,7 @@ import time
 import urllib.request
 import zipfile
 
-VERSION = '2.0.43'
+VERSION = '2.0.45'
 
 # Newest release tag of the server's last check (deposits_server._update_check).
 found = None
@@ -158,15 +158,28 @@ def _nssm(*args):
     return done.returncode, raw.decode('utf-8', 'replace')
 
 
-def _service_restart(name):
-    """Stop the service and start it again: the new files must be loaded. (code, output)."""
+def _service_stop(name):
+    """Stop the service and wait until Windows says it stopped; (ok, output). nssm itself gives
+    up early with "Unexpected status SERVICE_STOP_PENDING" - the service is still stopping, so
+    this waits for it instead."""
     _nssm('stop', name)
-    # nssm stop waits for the process tree; give a slow stop its time (60 s).
-    for _ in range(60):
+    out = ''
+    # The stop timeout of the unit is 30 s (AppStopMethod*); give it 90 s.
+    for _ in range(90):
         _, out = _nssm('status', name)
         if 'SERVICE_STOPPED' in out:
-            break
+            return True, out
+
         time.sleep(1)
+
+    return False, out
+
+
+def _service_restart(name):
+    """Stop the service and start it again: the new files must be loaded. (code, output)."""
+    ok, out = _service_stop(name)
+    if not ok:
+        return 1, f'still not stopped after 90 s ({out.strip()})'
 
     return _nssm('start', name)
 
@@ -379,9 +392,9 @@ def main(argv):
         name, auto = found
         print(f'Server runs as the service "{name}"'
               f'{"" if auto else " (not started at boot)"}: stopping it.')
-        code, out = _nssm('stop', name)
-        if code != 0:
-            print(f'Stopping the service failed ({code}): {out.strip()}\n'
+        ok, out = _service_stop(name)
+        if not ok:
+            print(f'Stopping the service failed: {out.strip()}\n'
                   f'Nothing changed. Try again in a moment, or stop it yourself: '
                   f'nssm stop {name}')
             return 1

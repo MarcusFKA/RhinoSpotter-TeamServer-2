@@ -1,3 +1,17 @@
+## 2.0.45
+
+- **`nssm restart rhinospotter` bricht nicht mehr mit `Unexpected status SERVICE_STOP_PENDING`
+  ab.** nssm gibt den Befehl nach seinem eigenen Stop-Timeout auf, obwohl der Dienst noch
+  herunterfaehrt. `deposits_update.py` stoppt jetzt selbst und **wartet bis zu 90 s, bis Windows
+  `SERVICE_STOPPED` meldet** (`_service_stop`), erst dann wird gestartet - beim Update wie bei
+  `_service_restart`.
+
+## 2.0.44
+
+- Seite `/service`, Windows: die zweite Box heisst nicht mehr "Nothing else", sondern "Check it"
+  und zeigt die vier Befehle, die man wirklich braucht: `nssm status`, `sc query`,
+  `nssm restart` (nach einem Update) und `nssm remove ... confirm`.
+
 ## 2.0.43
 
 - **`update.bat` / `deposits_update.py apply` kennen den Dienst.** Laeuft der Server als Dienst

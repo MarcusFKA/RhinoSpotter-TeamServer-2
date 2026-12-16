@@ -1154,6 +1154,17 @@ def _service_line():
             '</div></section>')
 
 
+def _service_check():
+    """The block under the steps: what to type to see whether it worked, per system."""
+    if os.name == 'nt':
+        return ('nssm status rhinospotter\n'
+                'sc query rhinospotter\n'
+                'nssm restart rhinospotter        # after an update: loads the new files\n'
+                'nssm remove rhinospotter confirm # removes the service again')
+
+    return '\n'.join(_service_commands('/etc/systemd/system'))
+
+
 def _service_foot():
     """The last line of the service page: what to do before the service starts, per system."""
     if os.name == 'nt':
@@ -1208,8 +1219,8 @@ def _service_page(request: fastapi.Request):
 <section class="box"><h2>{'The steps' if os.name == 'nt' else 'The unit file'}</h2>
 <p class="dim">Written for this installation: folder and user are taken from the running server.</p>
 <pre class="mono">{_e(unit)}</pre></section>
-<section class="box"><h2>{'Nothing else' if os.name == 'nt' else 'The commands'}</h2>
-<pre class="mono">{_e(commands) if not os.name == 'nt' else 'sc query rhinospotter'}</pre>
+<section class="box"><h2>{'Check it' if os.name == 'nt' else 'The commands'}</h2>
+<pre class="mono">{_service_check()}</pre>
 <p class="dim">{_service_foot()}</p></section>""", '/service', admin=True)
 
 
