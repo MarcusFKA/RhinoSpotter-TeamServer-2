@@ -1,3 +1,36 @@
+## 2.0.59
+
+- **Freigaben lassen sich in der Oberflaeche setzen.** Bisher zeigte `/deposits` die Freigabe nur
+  an: es gab keine Route, also konnte niemand ein Fundstueck teilen oder zuruecknehmen.
+  - Jede Zeile hat jetzt ein Formular mit `Private`, `Team`, jeder eigenen Gruppe und jedem
+    Commander; dazu eine Tick-Box und ein Sammelformular (`Set for selected`) fuer mehrere Funde.
+  - Regeln: **Team** steht allein und ersetzt Gruppe und Commander (es deckt sie ab); bei einem
+    Team-Fund bietet das Formular nur noch `Private` an. **Gruppe** und **Commander** ergaenzen
+    sich. **Private** nimmt alles zurueck und ist immer waehlbar.
+  - Beim Sammeln werden Funde, die schon am Team haengen, uebersprungen und gezaehlt
+    ("3 changed, 1 already shared with the team"); fremde Funde ebenso ("2 not yours").
+  - Neue Routen `POST /deposits/{id}/sharing` und `POST /deposits/sharing`, beide mit CSRF-Token
+    und `acts()`-Pruefung; die Meldung reist als `note` in der URL (kein ContextVar ueber einen
+    Redirect).
+- **`deposit_share` heisst im Modell jetzt `created_time`.** Es stand dort als `added_time`, in
+  jeder Datenbank aber `created_time` - jedes Lesen der Freigaben scheiterte mit
+  `no such column: deposit_share.added_time`. Das war der Grund, warum die Deposits-Seite mit
+  HTTP 500 abbrach, sobald sie die Freigaben las.
+- **Der Haupt-Login sieht alle Funde als seine.** `_my_names()` gab fuer Konto 0 nur den Commander
+  "Admin" zurueck (Konto 0 gehoert nur ihm), also hatte der Haupt-Login auf der Seite kein
+  einziges eigenes Fundstueck und damit kein Freigabe-Formular. Jetzt bekommt er alle Namen.
+- **`Team` war im Formular wirkungslos.** `_share_wanted()` lieferte fuer `team` eine leere Liste
+  zurueck, also tat jede Team-Aenderung nichts und meldete trotzdem Erfolg.
+- **Das Formular mit mehreren Werten bleibt ein Starlette-Formular.** `request.state.form` war
+  `dict(await request.form())` und verlor damit alle Werte bis auf den letzten - die Tick-Boxen
+  des Sammelformulars kamen nie an (`'dict' object has no attribute 'getlist'`). Ein POST-Formular
+  bleibt jetzt, wie es ist; die Views lesen Einzelfelder ueber `_form_get()` und Mehrfachfelder
+  ueber `_form_list()`.
+- **`_shares_after()` liest die bestehenden Freigaben vor dem Schreiben.** Wurde die Liste erst
+  nach `set_shares()` gebaut, gab es sie nicht mehr (die Loeschungen waren schon geflusht) - Team
+  ersetzte dann nichts, sondern leerte.
+- **Tests:** Sharing **46/46**, Phase 1 **49/49**, Discord **31/31**, Requests **32/32**.
+
 ## 2.0.58
 
 - **`update.bat` startet keinen zweiten Server mehr neben dem Dienst.** Der Dienst-Zweig rief

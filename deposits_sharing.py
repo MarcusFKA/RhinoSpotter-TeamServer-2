@@ -340,7 +340,7 @@ def set_shares(session, deposit, shares, now=None):
 
     for scope, scope_id in added:
         session.add(Share(deposit_id=deposit.id, scope=scope, scope_id=scope_id,
-                          added_time=now))
+                          created_time=now))
 
     for share in session.scalars(sqlalchemy.select(Share)
                                  .where(Share.deposit_id == deposit.id)).all():

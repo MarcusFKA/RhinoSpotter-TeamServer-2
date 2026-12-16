@@ -236,7 +236,9 @@ class DepositShare(Declarative_Base):
                                                 nullable=False)
     scope:          Mapped[str] = mapped_column(String(10), nullable=False)
     scope_id:       Mapped[int | None] = mapped_column(Integer, nullable=True)
-    added_time:     Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    # created_time: the column the dbs have (docs/SHARING.md); it was called added_time in the
+    # model, and every read of a deposit's shares failed on the real database (2.0.59).
+    created_time:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class ShareEvent(Declarative_Base):

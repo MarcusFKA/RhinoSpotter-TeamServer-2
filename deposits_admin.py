@@ -34,6 +34,7 @@ import deposits_discord
 import deposits_login
 import deposits_migration
 import deposits_orm
+import deposits_sharing
 import deposits_update
 import deposits_util
 
@@ -72,6 +73,13 @@ _admin = contextvars.ContextVar('admin')
 
 # The CSRF token of the request's session, for the views that print it into a form (read-only).
 _CSRF = contextvars.ContextVar('csrf', default='')
+# The open db session of the Deposits page: its rows read their own shares while it builds
+# the table (read-only, one request).
+_SHARE_SESSION = contextvars.ContextVar('share_session', default=None)
+# Which deposits are the spotter's own, and what may be shared with (_mine_of, above).
+_SHARE_MINE = contextvars.ContextVar('share_mine', default=None)
+_SHARE_GROUPS = contextvars.ContextVar('share_groups', default=None)
+_SHARE_OTHERS = contextvars.ContextVar('share_others', default=None)
 
 # One database upload at a time: each may take MAX_FILE in /tmp (memory on some systems) and on disk.
 _upload_slot = asyncio.Lock()
@@ -420,7 +428,7 @@ async def guard(request, call_next):
     request.state.form = {}
     if not refused and request.method == 'POST' and not upload:
         try:
-            request.state.form = dict(await request.form())
+            request.state.form = await request.form()
         except Exception:                       # a broken body: the view answers it
             request.state.form = {}
     links = ('/key/', '/migrate/')
@@ -3044,9 +3052,205 @@ def _rigs(rigs):
     return f'<span class="medal {medal}" title="{rigs} rigs">{rigs}</span>' if medal else _e(rigs)
 
 
-def _deposit_row(d, back, place):
+def _share_targets(session, deposit_id):
+    """(scope, scope_id, name) of every share of a deposit, read fresh: the Deposits page shows
+    what a deposit is shared with, and only the spots themselves tell it (deposit.sharing is
+    'shared' or 'private' and nothing more)."""
+    return deposits_sharing.shares_of(session, deposit_id)
+
+
+def _share_text(targets):
+    """'Team' / 'Group: Miner, CMDR Foo' / 'Private' for a deposit's shares, in words."""
+    if not targets:
+        return 'Private'
+
+    if any(scope == 'team' for scope, _, _ in targets):
+        return 'Team'
+
+    parts = []
+    for scope, _, name in targets:
+        if scope == 'group':
+            parts.append(f'Group: {name or "?"}')
+        elif scope == 'commander':
+            parts.append(name or '?')
+
+    return ', '.join(parts) or 'Private'
+
+
+def _my_names(session, account_id, main=False):
+    """Commander rows of the account behind this login: the spots the person may share and
+    delete. `main`: the main login (ADMIN_PASSWORD, account "--") - it owns every spot of the
+    server, so it gets every name."""
+    Commander = deposits_orm.Commander
+    statement = sa.select(Commander).where(Commander.deleted_time.is_(None))
+    if not main:
+        statement = statement.where(Commander.account_id == account_id)
+
+    return session.scalars(statement.order_by(Commander.name)).all()
+
+
+def _groups_of_names(session, names):
+    """[(group, role)] of the groups these commander names are in, by group name: what a spotter
+    may share a find with."""
+    if not names:
+        return []
+
+    Member = deposits_orm.GroupMember
+    rows = session.scalars(sa.select(Member).where(Member.commander_id.in_([c.id for c in names]))
+                           ).all()
+    role_of = {row.group_id: row.role for row in rows}
+    groups = session.scalars(sa.select(deposits_orm.Group)
+                             .where(deposits_orm.Group.id.in_(list(role_of)))
+                             .order_by(deposits_orm.Group.name)).all()
+
+    return [(group, role_of[group.id]) for group in groups]
+
+
+def _others(session, names):
+    """Commanders a spotter may share with one by one: every live name that is not their own."""
+    mine = {c.id for c in names}
+    Commander = deposits_orm.Commander
+
+    return [c for c in session.scalars(sa.select(Commander)
+                                       .where(Commander.deleted_time.is_(None))
+                                       .order_by(Commander.name)).all()
+            if c.id not in mine]
+
+
+def _share_form(deposit_id, back, targets, groups, others):
+    """The Sharing cell: what the deposit is shared with, and the form to change it. Team covers
+    everything, so it offers only Private; otherwise Private, Team, each of the spotter's groups
+    and each commander."""
+    team = any(scope == 'team' for scope, _, _ in targets)
+    current = _share_text(targets)
+
+    if team:
+        return (f'<span class="badge">Team</span>'
+                f'<form method="post" action="/deposits/{deposit_id}/sharing" class="inline">'
+                f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
+                f'<input type="hidden" name="back" value="{_e(back)}">'
+                f'<input type="hidden" name="scope" value="private">'
+                f'<button>Private</button></form>')
+
+    options = ['<option value="private">Private</option>',
+               '<option value="team">Team</option>']
+    options += [f'<option value="group:{_e(g.id)}">Group: {_e(g.name)}</option>'
+                for g, _ in groups]
+    options += [f'<option value="commander:{_e(c.id)}">CMDR {_e(c.name)}</option>'
+                for c in others]
+
+    return (f'<span>{_e(current)}</span>'
+            f'<form method="post" action="/deposits/{deposit_id}/sharing" class="inline">'
+            f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
+            f'<input type="hidden" name="back" value="{_e(back)}">'
+            f'<select name="target" aria-label="Share with">{"".join(options)}</select>'
+            f'<button>Set</button></form>')
+
+
+def _form_get(form, name, default=''):
+    """One field of a POST (`request.state.form`). A form with several values per name stays a
+    starlette form (its getlist), so a plain .get does not exist on it."""
+    value = form.get(name, default)
+
+    return value if isinstance(value, str) else default
+
+
+def _form_list(form, name):
+    """Every value of a field that may repeat (the ticked deposits of the bulk form)."""
+    if hasattr(form, 'getlist'):
+        return list(form.getlist(name))
+
+    value = form.get(name)
+    if value is None:
+        return []
+
+    return [value] if isinstance(value, str) else list(value)
+
+
+def _note_line(text, bad=''):
+    """The sentence a POST left in the URL, as a line above the table ('' when there is none)."""
+    if not text:
+        return ''
+
+    return f'<p class="{"bad" if bad else ""}">{_e(text)}</p>'
+
+
+def _with_note(back, text, bad=False):
+    """`back` with the sentence a POST wants to show on the Deposits page. The page reads it from
+    the URL (no ContextVar over a redirect: that never worked)."""
+    url = back if back.startswith('/deposits') else '/deposits'
+    query = urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query, keep_blank_values=True)
+    query = [(k, v) for k, v in query if k not in ('note', 'bad')]
+    query.append(('note', text))
+    if bad:
+        query.append(('bad', '1'))
+
+    path = urllib.parse.urlsplit(url).path
+    return f'{path}?{urllib.parse.urlencode(query)}'
+
+
+def _share_wanted_of(target, groups, others):
+    """`target` from a form ("private", "team", "group:3", "commander:7") as the share it asks
+    for, or None when it is not one this spotter may give. The Private button of a Team row sends
+    its value as `scope` instead (that form has no select)."""
+    target = target.strip()
+
+    if target in ('private', 'team'):
+        return _share_wanted(target, '', groups, others)
+
+    scope, _, value = target.partition(':')
+
+    return _share_wanted(scope, value, groups, others)
+
+
+def _share_wanted(scope, target, groups, others):
+    """The share a form asks for as [(scope, scope_id)], or None when the form is not understood.
+    'team' replaces every other share (it covers them), 'group' and 'commander' add to what is
+    there, 'private' takes everything back."""
+    if scope == 'private':
+        return []
+
+    if scope == 'team':
+        # Team needs no list to pick from: it covers everyone, so it is always the spotter's to
+        # give. (It used to return [] here, so every Team change did nothing.)
+        return [('team', None)]
+
+    if scope == 'group':
+        group_ids = {str(g.id) for g, _ in groups}
+        if target in group_ids:
+            return [('group', int(target))]
+        return None
+
+    if scope == 'commander':
+        commander_ids = {str(c.id) for c in others}
+        if target in commander_ids:
+            return [('commander', int(target))]
+        return None
+
+    return None
+
+
+def _shares_after(session, deposit, wanted):
+    """The full share list a change leaves: Team and Private stand alone, group and commander
+    shares add to the others."""
+    if not wanted:
+        return []
+
+    if wanted[0][0] == 'team':
+        return [('team', None)]
+
+    # The current shares have to be read before the caller writes: reading them after
+    # set_shares() flushes its deletes returns the new list only, and Team came out empty.
+    current = [(scope, scope_id) for scope, scope_id, _ in _share_targets(session, deposit.id)]
+
+    return current + [share for share in wanted if share not in current]
+
+
+def _deposit_row(d, back, place, mine=False, groups=(), others=()):
     """One table row of the Deposits page; a Delete form unless already deleted. `place`: most
-    rigs at its location (_best_rigs)."""
+    rigs at its location (_best_rigs). `mine`: the deposit is the spotter's own, so its sharing is
+    changeable here; `groups` and `others`: what it may be shared with (_groups_of_names,
+    _others)."""
     if d.deleted_time:
         action = f'deleted {_e(_when(d.deleted_time))}'
     else:
@@ -3064,22 +3268,30 @@ def _deposit_row(d, back, place):
         where = f'{d.latitude:.4f}, {d.longitude:.4f}'
 
     # Who may see it: the team, a few, or nobody but its spotter (a new find starts private).
-    sharing = 'private' if (d.sharing or '') != 'shared' else 'shared'
+    targets = deposits_sharing.shares_of(_SHARE_SESSION.get(), d.id)
+    if mine and not d.deleted_time:
+        sharing = _share_form(d.id, back, targets, groups, others)
+    else:
+        sharing = _e(_share_text(targets))
+
+    # Several at once: the box is ticked in the bulk form above the table.
+    pick = (f'<input type="checkbox" name="deposit" value="{d.id}" form="share-bulk" '
+            f'aria-label="Select this deposit">' if mine and not d.deleted_time else '')
 
     return (f'<tr{" class=dim" if d.deleted_time else ""}>'
-            f'<td>{_e(d.body.name)}</td><td>{_e(d.material.name)}</td>'
+            f'<td>{pick}</td><td>{_e(d.body.name)}</td><td>{_e(d.material.name)}</td>'
             f'<td class="mono"><b class="{_medal(place)}">{_e(d.location)}</b></td>'
             f'<td class="mono">{_e(d.rigs) if d.depleted or d.deleted_time else _rigs(d.rigs)}</td>'
             f'<td class="mono">{where}</td><td>{_e(spotter)}</td>'
             f'<td class="mono">{_e(_when(d.uploaded_time))}</td><td>{depleted}</td>'
-            f'<td class="dim">{sharing}</td><td>{action}</td></tr>')
+            f'<td>{sharing}</td><td>{action}</td></tr>')
 
 
 # Widths in px, the same in every system's table: body (34 characters), material, location, rigs,
 # lat/lon, spotter (20 characters), uploaded, depleted; the last column takes the rest. Longer
 # names wrap.
 SPOT_COLUMNS = '<colgroup>' + ''.join(
-    f'<col style="width:{width}px">' for width in (228, 140, 38, 42, 158, 170, 165, 82, 78)
+    f'<col style="width:{width}px">' for width in (26, 228, 140, 38, 42, 158, 170, 165, 82, 78)
 ) + '<col></colgroup>'
 
 
@@ -3099,10 +3311,14 @@ def _system_block(name, deposits, back, open_all, best, hidden):
         summary += ' · ...'
 
     header = (SPOT_COLUMNS +
-              '<tr><th>Body</th><th>Material</th><th>Loc</th><th>Rigs</th><th>Lat, Lon</th>'
-              '<th>Spotted by</th>'
+              '<tr><th></th><th>Body</th><th>Material</th><th>Loc</th><th>Rigs</th>'
+              '<th>Lat, Lon</th><th>Spotted by</th>'
               '<th>Uploaded</th><th>Depleted</th><th>Sharing</th><th></th></tr>')
-    rows = ''.join(_deposit_row(d, back, best.get((d.system_id, d.body_id, d.location), 0))
+    mine_ids = _SHARE_MINE.get() or set()
+    groups = _SHARE_GROUPS.get() or ()
+    others = _SHARE_OTHERS.get() or ()
+    rows = ''.join(_deposit_row(d, back, best.get((d.system_id, d.body_id, d.location), 0),
+                                mine=d.id in mine_ids, groups=groups, others=others)
                    for d in deposits)
 
     ids = {d.system_id for d in deposits}
@@ -3170,8 +3386,8 @@ def _options(chosen, choices):
 
 
 @app.get('/deposits')
-def find(q: str = '', commander: str = '', state: str = '', since: str = '',
-         medal: str = ''):
+def find(request: fastapi.Request, q: str = '', commander: str = '', state: str = '',
+         since: str = '', medal: str = '', note: str = '', bad: str = ''):
     state = state if state in ('active', 'depleted', 'deleted') else ''
     medal = medal if medal in MEDALS.values() else ''
     try:
@@ -3188,18 +3404,30 @@ def find(q: str = '', commander: str = '', state: str = '', since: str = '',
         if commander:
             owner = deposits_util.lookup(session, deposits_orm.Commander, commander)
 
-    back = '/deposits?' + urllib.parse.urlencode({'q': q, 'commander': commander,
-                                                  'state': state, 'since': since or '',
-                                                  'medal': medal})
+        # Whose spots these are, and what they may be shared with: the account behind this login.
+        names = _my_names(session, request.state.account_id, main=_is_main())
+        mine_ids = {d.id for d in rows
+                    if d.commander_id in {c.id for c in names} and not d.deleted_time}
+        groups = _groups_of_names(session, names)
+        others = _others(session, names)
 
-    systems = {}
-    for d in rows:
-        systems.setdefault(d.system.name if d.system else '(no system)', []).append(d)
+        _SHARE_SESSION.set(session)
+        _SHARE_MINE.set(mine_ids)
+        _SHARE_GROUPS.set(groups)
+        _SHARE_OTHERS.set(others)
 
-    open_all = bool(q or commander or since or medal or state in ('depleted', 'deleted'))
-    lines = ''.join(_system_block(name, systems[name], back, open_all, best, hidden)
-                    for name in sorted(systems, key=str.lower))
-    lines = lines or '<p class="dim" style="padding:12px 16px">Nothing found.</p>'
+        back = '/deposits?' + urllib.parse.urlencode({'q': q, 'commander': commander,
+                                                     'state': state, 'since': since or '',
+                                                     'medal': medal})
+
+        systems = {}
+        for d in rows:
+            systems.setdefault(d.system.name if d.system else '(no system)', []).append(d)
+
+        open_all = bool(q or commander or since or medal or state in ('depleted', 'deleted'))
+        lines = ''.join(_system_block(name, systems[name], back, open_all, best, hidden)
+                        for name in sorted(systems, key=str.lower))
+        lines = lines or '<p class="dim" style="padding:12px 16px">Nothing found.</p>'
 
     capped = ''
     if len(rows) == LIST_MAX:
@@ -3218,7 +3446,25 @@ def find(q: str = '', commander: str = '', state: str = '', since: str = '',
     medals = _options(medal, (('', 'Any rigs'), ('gold', 'Gold (6+ rigs)'),
                               ('silver', 'Silver (5 rigs)'), ('bronze', 'Bronze (4 rigs)')))
 
-    return _page('Deposits', f"""
+    bulk_form = ''
+    if mine_ids:
+        bulk_options = ['<option value="private">Private</option>',
+                        '<option value="team">Team</option>']
+        bulk_options += [f'<option value="group:{_e(g.id)}">Group: {_e(g.name)}</option>'
+                         for g, _ in groups]
+        bulk_options += [f'<option value="commander:{_e(c.id)}">CMDR {_e(c.name)}</option>'
+                         for c in others]
+        bulk_form = (
+            f'<form method="post" action="/deposits/sharing" id="share-bulk" class="acts" '
+            f'style="margin:12px 0">'
+            f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
+            f'<input type="hidden" name="back" value="{_e(back)}">'
+            f'<span class="dim">Tick deposits above, then share them all at once:</span>'
+            f'<select name="target" aria-label="Share selected with">{"".join(bulk_options)}</select>'
+            f'<button>Set for selected</button></form>')
+
+    try:
+        return _page('Deposits', f"""
 <form method="get" action="/deposits" class="acts">
 <label for="q" class="dim">System, body or material</label>
 <input id="q" name="q" value="{_e(q)}"><label for="by" class="dim">Spotted by</label>
@@ -3230,8 +3476,98 @@ def find(q: str = '', commander: str = '', state: str = '', since: str = '',
 <button class="primary">Find</button></form>
 <p class="dim">{counts}. Click a system to open it; a search opens them all.
 A deleted deposit leaves the team download and a resend does not bring it back; teammates who have
-it keep it. Undo: restore a backup.</p>{capped}{bulk}<div class="panel">{lines}</div>""",
+it keep it. Undo: restore a backup.</p>{_note_line(note, bad)}{capped}{bulk}{bulk_form}<div class="panel">{lines}</div>""",
                  '/deposits', admin=_may_admin())
+    finally:
+        _SHARE_SESSION.set(None)
+        _SHARE_MINE.set(None)
+        _SHARE_GROUPS.set(None)
+        _SHARE_OTHERS.set(None)
+
+
+@app.post('/deposits/{deposit_id}/sharing')
+async def share_one(request: fastapi.Request, deposit_id: int):
+    """Change one deposit's sharing. Team covers everything, so it replaces every other share;
+    a group or a commander adds to what is there; Private takes everything back. Only the spotter
+    changes their own find."""
+    form = request.state.form
+    back = _form_get(form, 'back', '/deposits')
+    target = _form_get(form, 'target') or _form_get(form, 'scope')
+
+    if not deposits_login.csrf_ok(request, _form_get(form, 'csrf')):
+        raise fastapi.HTTPException(403)
+
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        deposit = session.get(deposits_orm.Deposit, deposit_id)
+        if deposit is None:
+            raise fastapi.HTTPException(404)
+
+        names = _my_names(session, request.state.account_id, main=_is_main())
+        if deposit.commander_id not in {c.id for c in names}:
+            return _back(_with_note(back, 'That is not one of your deposits.', bad=True))
+
+        wanted = _share_wanted_of(target, _groups_of_names(session, names), _others(session, names))
+        if wanted is None:
+            return _back(_with_note(back, 'That share is not one of yours to give.', bad=True))
+
+        before = _share_text(_share_targets(session, deposit.id))
+        after_list = _shares_after(session, deposit, wanted)
+        deposits_sharing.set_shares(session, deposit, after_list)
+        session.commit()
+        after = _share_text(_share_targets(session, deposit.id))
+        _log(f'deposit {deposit_id} sharing {before} -> {after}')
+
+    return _back(_with_note(back, f'Sharing set: {after}.'))
+
+
+@app.post('/deposits/sharing')
+async def share_many(request: fastapi.Request):
+    """The same for every ticked deposit. A deposit that already goes to the whole team is
+    skipped: it is shared with everyone anyway."""
+    form = request.state.form
+    back = _form_get(form, 'back', '/deposits')
+    target = _form_get(form, 'target') or _form_get(form, 'scope')
+    picked = [int(v) for v in _form_list(form, 'deposit') if str(v).isdigit()]
+
+    if not deposits_login.csrf_ok(request, _form_get(form, 'csrf')):
+        raise fastapi.HTTPException(403)
+
+    changed = skipped = foreign = 0
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        names = _my_names(session, request.state.account_id, main=_is_main())
+        mine = {c.id for c in names}
+        groups = _groups_of_names(session, names)
+        others = _others(session, names)
+
+        wanted = _share_wanted_of(target, groups, others)
+        if wanted is None:
+            return _back(_with_note(back, 'That share is not one of yours to give.', bad=True))
+
+        for deposit_id in picked:
+            deposit = session.get(deposits_orm.Deposit, deposit_id)
+            if deposit is None or deposit.commander_id not in mine:
+                foreign += 1
+                continue
+
+            current = _share_targets(session, deposit.id)
+            if any(scope == 'team' for scope, _, _ in current) and wanted[0:1] != [('team', None)]:
+                skipped += 1
+                continue
+
+            after_list = _shares_after(session, deposit, wanted)
+            deposits_sharing.set_shares(session, deposit, after_list)
+            changed += 1
+
+        session.commit()
+
+    parts = [f'{changed} changed']
+    if skipped:
+        parts.append(f'{skipped} already shared with the team')
+    if foreign:
+        parts.append(f'{foreign} not yours')
+    _log(f'sharing for {len(picked)} deposits: ' + ', '.join(parts))
+
+    return _back(_with_note(back, 'Sharing set: ' + ', '.join(parts) + '.'))
 
 
 @app.post('/deposits/{deposit_id}/delete')

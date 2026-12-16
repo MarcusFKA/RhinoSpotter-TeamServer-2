@@ -507,7 +507,7 @@ _conn.close()
 # after the upload, or the group webhook has nothing to hear (the privacy case is check 23).
 sent = upload(key, 'Lea') if key else {}
 _conn = _sqlite3.connect(_os.environ['DEPOSITS_DB'])
-_conn.execute("insert into deposit_share (deposit_id, scope, scope_id, added_time) "
+_conn.execute("insert into deposit_share (deposit_id, scope, scope_id, created_time) "
               "select d.id, 'group', ?, CURRENT_TIMESTAMP from deposit d "
               "where d.commander_id = (select id from commander where name = 'Lea') "
               "and d.deleted_time is null "
@@ -526,7 +526,7 @@ _row18 = _conn18.execute("select id from deposit where commander_id = "
 if _row18:
     _did18 = _row18[0]
     _conn18.execute("update deposit set sharing = 'shared' where id = ?", (_did18,))
-    _conn18.execute("insert into deposit_share (deposit_id, scope, scope_id, added_time) "
+    _conn18.execute("insert into deposit_share (deposit_id, scope, scope_id, created_time) "
                     "values (?, 'group', ?, CURRENT_TIMESTAMP)",
                     (_did18, int(group_id)))
 _conn18.commit()
@@ -581,7 +581,7 @@ _conn.execute("update group_webhook set on_digest = 1")
 # `until` is 17:05 UTC (18:05 Berlin), so the finds must be stamped before that, not with "now".
 _conn.execute("update deposit set sharing = 'shared', uploaded_time = ?",
               (_dt.datetime.now(_dt.timezone.utc).date().isoformat() + ' 12:00:00',))
-_conn.execute("insert into deposit_share (deposit_id, scope, added_time) "
+_conn.execute("insert into deposit_share (deposit_id, scope, created_time) "
               "select id, 'team', ? from deposit", (_dt.datetime.now(_dt.timezone.utc).date().isoformat() + ' 12:00:00',))
 _conn.commit()
 _conn.close()
@@ -679,7 +679,7 @@ _conn = _sqlite3b.connect(_os2.environ['DEPOSITS_DB'])
 # 12:00 UTC: inside today, and before the 17:05 UTC the digest is sent at
 _now_local = _dt2.datetime.now(_dt2.timezone.utc).date().isoformat() + ' 12:00:00'
 _conn.execute("update deposit set sharing = 'shared', uploaded_time = ?", (_now_local,))
-_conn.execute("insert into deposit_share (deposit_id, scope, added_time) "
+_conn.execute("insert into deposit_share (deposit_id, scope, created_time) "
               "select id, 'team', ? from deposit", (_now_local,))
 _conn.execute('delete from setting where name = ?', (_discord.DIGEST_STATE,))
 _conn.commit()

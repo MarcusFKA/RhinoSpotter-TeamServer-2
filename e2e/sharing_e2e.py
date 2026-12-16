@@ -9,6 +9,7 @@ team / group / commander, the per-commander rev stream (a later grant reaches th
 The admin pages are driven like a browser: a login as "--" with the session's CSRF token.
 Output: e2e/out/sharing/report.txt
 """
+import datetime
 import http.cookiejar
 import json
 import os
@@ -81,7 +82,8 @@ class AdminUI:
         self.csrf = None
 
     def _call(self, path, form=None):
-        data = urllib.parse.urlencode(form).encode() if form is not None else None
+        data = (urllib.parse.urlencode(form, doseq=True).encode()
+                if form is not None else None)
         headers = {'Origin': 'http://127.0.0.1:9078', 'Sec-Fetch-Site': 'same-origin'}
         if data is not None:
             headers['Content-Type'] = 'application/x-www-form-urlencoded'
@@ -549,6 +551,114 @@ def main():
             status, page = ui.page('/deposits')
             check(35, status == 200 and 'Sharing' in page and 'private' in page,
                   'the deposits page shows each deposit\'s sharing')
+
+            # --- sharing from the page (the way a person goes, 2.0.59)
+            # Before this test the suite only called set_shares() itself, so a missing route
+            # went unnoticed: the page showed the sharing and offered no way to change it.
+            def shares_of(deposit_id):
+                # its own engine: the suite's SessionFactory may still point at another db file
+                with sqlalchemy.orm.Session(sqlalchemy.create_engine(
+                        f'sqlite:///{server.db}')) as session:
+                    rows = session.scalars(sqlalchemy.select(deposits_orm.DepositShare)
+                                           .where(deposits_orm.DepositShare.deposit_id
+                                                  == deposit_id)).all()
+                    return sorted((r.scope, r.scope_id) for r in rows)
+
+            def me(name):
+                """A browser as that commander: log in by name, take the token from a page.
+                own_account() above gives the name its own login without a password, so one is
+                set here first."""
+                import deposits_auth
+                with sqlalchemy.orm.Session(sqlalchemy.create_engine(
+                        f'sqlite:///{server.db}')) as db:
+                    account_id = db.scalar(sqlalchemy.select(deposits_orm.Commander.account_id)
+                                           .where(deposits_orm.Commander.name == name))
+                    account = db.get(deposits_orm.Account, account_id)
+                    account.password_hash = deposits_auth.hash_password(ADMIN_PASSWORD)
+                    account.must_change_pw = False
+                    account.approved_time = datetime.datetime.now()
+                    db.commit()
+
+                browser = AdminUI()
+                code, _ = browser._call('/login', {'name': name, 'password': ADMIN_PASSWORD})
+                _, page = browser._call('/deposits')
+                del code
+                found = re.search(r'name="csrf" value="([^"]*)"', page)
+                browser.csrf = found.group(1) if found else None
+                return browser
+
+            with sqlalchemy.orm.Session(sqlalchemy.create_engine(f'sqlite:///{server.db}')) as db:
+                ada = db.scalar(sqlalchemy.select(deposits_orm.Commander)
+                                .where(deposits_orm.Commander.name == 'CMDR Ada'))
+                squad = db.scalar(sqlalchemy.select(deposits_orm.Group)
+                                  .where(deposits_orm.Group.name == 'Squadron'))
+                ada_id, squad_id = ada.id, squad.id
+
+            # the spotter's own page offers the form; somebody else's does not
+            ada_ui = me('CMDR Ada')
+            status, page = ada_ui.page('/deposits')
+            check(36, status == 200 and '/deposits/1/sharing' in page
+                  and 'Group: Squadron' in page,
+                  f'the spotter gets a sharing form with their groups ({status}, '
+                  f'forms {page.count("/sharing")}, groups {page.count("Group: Squadron")}, '
+                  f'login {page.count("Wrong")})')
+            # one deposit, by group
+            status, body = ada_ui.post('/deposits/1/sharing', {'target': f'group:{squad_id}',
+                                                              'back': '/deposits'})
+
+            ada_ui.close()
+            check(37, shares_of(1) == [('group', squad_id)],
+                  f'POST /deposits/1/sharing gives the group share: {shares_of(1)}')
+
+            # a commander on top of it: group stays, commander adds
+            with sqlalchemy.orm.Session(sqlalchemy.create_engine(f'sqlite:///{server.db}')) as db:
+                cy = db.scalar(sqlalchemy.select(deposits_orm.Commander)
+                               .where(deposits_orm.Commander.name == 'CMDR Cy'))
+                cy_id = cy.id
+            ada_ui = me('CMDR Ada')
+            status, _ = ada_ui.post('/deposits/1/sharing', {'target': f'commander:{cy_id}',
+                                                           'back': '/deposits'})
+            check(38, shares_of(1) == sorted([('group', squad_id), ('commander', cy_id)]),
+                  f'a commander share adds to the group share: {shares_of(1)}')
+
+            # team replaces everything
+            status, _ = ada_ui.post('/deposits/1/sharing', {'target': 'team',
+                                                           'back': '/deposits'})
+            check(39, shares_of(1) == [('team', None)],
+                  f'Team replaces group and commander shares: {shares_of(1)}')
+
+            # private takes everything back
+            status, _ = ada_ui.post('/deposits/1/sharing', {'target': 'private',
+                                                           'back': '/deposits'})
+            check(40, shares_of(1) == [], f'Private takes the share back: {shares_of(1)}')
+            ada_ui.close()
+
+            # another commander may not share Ada's deposit, and the page offers no form
+            bo_ui = me('CMDR Bo')
+            status, page = bo_ui.page('/deposits')
+            check(41, '/deposits/1/sharing' not in page,
+                  'somebody else\'s page shows no sharing form')
+            bo_ui.post('/deposits/1/sharing', {'target': 'team', 'back': '/deposits'})
+            check(42, shares_of(1) == [],
+                  f'and the post changes nothing: {shares_of(1)}')
+            bo_ui.close()
+
+            # several at once
+            status, _ = post(server, {'access_key': key_ada,
+                                      'deposits': [entry('CMDR Ada', 'Mars', 'Iron', 11.0),
+                                                   entry('CMDR Ada', 'Titan', 'Gold', 12.0)]})
+            with sqlalchemy.orm.Session(sqlalchemy.create_engine(f'sqlite:///{server.db}')) as db:
+                ids = [d.id for d in db.scalars(sqlalchemy.select(deposits_orm.Deposit)
+                                                .where(deposits_orm.Deposit.commander_id
+                                                       == ada_id)).all()]
+            ada_ui = me('CMDR Ada')
+            status, page = ada_ui.post('/deposits/sharing',
+                                       {'target': 'team', 'back': '/deposits',
+                                        'deposit': [str(i) for i in ids]})
+            check(43, all(shares_of(i) == [('team', None)] for i in ids),
+                  f'the bulk form shares every ticked deposit: '
+                  f'{[shares_of(i) for i in ids]}')
+            ada_ui.close()
         finally:
             ui.close()
     finally:
