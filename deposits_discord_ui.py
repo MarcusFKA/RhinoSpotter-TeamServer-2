@@ -914,10 +914,11 @@ def discord_callback(request: fastapi.Request, code: str = '', state: str = '',
                       f'cookie={token_value[:8]} user={user_id} welcome={welcome} '
                       f'tied_before={already_tied}')
 
-    if welcome:
-        response = _welcome(account.name, done, '', request, asked=not already_tied)
-    else:
-        response = admin._back(next)
+    # The browser goes to /discord/start and reads the page there, like it does for every other
+    # page: the answer here is a redirect with the session cookie, nothing more. (Rendering the
+    # page in this answer put the session cookie and the page in the same response - and a browser
+    # that does not take a cookie out of that answer ends up on /login, the user's report.)
+    response = admin._back('/discord/start' if welcome else next)
     # deposits_login.COOKIE, not deposits_auth.SESSION_COOKIE: the guard reads the session from
     # the login module's cookie. The other name was a cookie the UI never looks at - the browser
     # was sent to /discord/start without a session and landed on /login.
@@ -1237,7 +1238,9 @@ def discord_start(request: fastapi.Request, error: str = ''):
         done = deposits_discord.apply_roles(session, account, roles)
         session.commit()
 
-    return _welcome(name, done, error, asked=not account.discord_id)
+    # Asked once per browser: the pending cookie is dropped by the "skip" of this page. A member
+    # who is new here gets the question, a browser that already answered it does not.
+    return _welcome(name, done, error, request, asked=discord_id is not None)
 
 
 def _welcome(name, done, error='', request=None, asked=True):

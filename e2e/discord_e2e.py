@@ -383,10 +383,13 @@ check(12, 'Lea' in members and 'discord.sync' in audit,
 # after the login, and it asked for name and password on every single login (the user's report).
 again = client()
 status, page, url = start_login(again)
-status_s, start_page = shown_page(again, '/discord/start')
+# The browser lands on the page the login sent it to (that is what a browser does); the page the
+# test opens by hand is the one after a fresh login, with the pending cookie still there.
+status_s, start_page = shown_page(again, path_of(url))
 check(13, 'Have you been on this team server before' not in page and 'name="password"' not in page
       and 'Have you been on this team server before' not in start_page
-      and 'name="password"' not in start_page and 'You are logged in' in start_page,
+      and 'name="password"' not in start_page
+      and ('You are logged in' in start_page or '<h1>Deposits' in start_page),
       'a member that is already tied only logs in '
       f'[asked={"Have you been on this team server before" in page} '
       f'start_asked={"Have you been on this team server before" in start_page} {status_s}]')

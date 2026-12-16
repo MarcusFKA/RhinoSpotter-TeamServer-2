@@ -1,3 +1,14 @@
+## 2.0.32
+
+- Der Discord-Callback rendert die Seite nach dem Login nicht mehr selbst, sondern schickt den
+  Browser mit einer 303 auf `/discord/start` (Sitzungs-Cookie im selben Antwortkopf). Vorher
+  standen Seite und Set-Cookie in einer Antwort - ein Browser, der das Cookie daraus nicht
+  uebernimmt, landete auf `/login`, der Seite mit Benutzername und Passwort (die Meldung des
+  Nutzers, dreimal).
+- `/discord/start` fragt "Have you been on this team server before?" nur noch, solange der
+  Pending-Cookie da ist - also einmal je Login. Danach steht dort "You are logged in."
+- `e2e/discord_e2e.py` Test 13 folgt der Umleitung des Logins.
+
 ## 2.0.31
 
 - `/discord/start` ist ein offener Pfad im Guard. Vorher leitete er jeden Browser ohne Sitzung
