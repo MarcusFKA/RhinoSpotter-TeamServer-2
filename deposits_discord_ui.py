@@ -1430,7 +1430,7 @@ def _qr_matrix(text):
         for step in range(7):
             place(size - 1 - step, 8, dark[step])
         for step in range(8):
-            place(8, size - 8 + step, dark[7 + step])
+            place(8, size - 8 + step, dark[7 + step])    # bits 7..0 at (8, size-8) .. (8, size-1)
         place(size - 8, 8, True)                                # the dark module
 
     draw_format(0)
@@ -1453,7 +1453,8 @@ def _qr_matrix(text):
         upward = not upward
         column -= 2
 
-    # Mask 0 ((row + column) % 2 == 0) on the data area only; draw_format(0) above already says so.
+    # Mask 0 ((row + column) % 2 == 0) on the data area only, and draw_format(0) says so in the
+    # format bits - so the code is masked with mask 0, not with the 6 an earlier version wrote.
     for row in range(size):
         for c in range(size):
             if not reserved[row][c] and (row + c) % 2 == 0:
@@ -1462,12 +1463,114 @@ def _qr_matrix(text):
     return matrix
 
 
+def qr_check(text):
+    """Reads a QR code this module made back: (size, format ok, error correction ok, text).
+    A small self-test for the encoder - the modules are read in the same order they are written,
+    the mask is taken from the format bits, and the Reed-Solomon check must give zero."""
+    matrix = _qr_matrix(text)
+    if matrix is None:
+        return None
+
+    size = len(matrix)
+    version = {29: 3, 33: 4, 37: 5, 41: 6, 45: 7}.get(size)
+    if version is None:
+        return None
+
+    # Format bits: copy 1 around the top left finder, bit 14 first.
+    corners = ((8, 0), (8, 1), (8, 2), (8, 3), (8, 4), (8, 5), (8, 7), (8, 8), (7, 8), (5, 8),
+               (4, 8), (3, 8), (2, 8), (1, 8), (0, 8))
+    # The modules hold the finished format word (bit 14 first), 0x5412 included: for level L and
+    # mask 0 that is 111011111000100. The encoder reads it back with the same two lines, so this
+    # test catches a wrong format word too.
+    drawn = int(''.join('1' if matrix[r][c] else '0' for r, c in corners), 2)
+    # Only level L with mask 0 is made here: its format word is 111011111000100. Reading the level
+    # and mask back out of it would need the 0x5412 table again, so the word is compared instead.
+    format_ok = drawn == 0b111011111000100
+
+    # Which modules the code does not use for data, worked out from the layout (not from the
+    # encoder's own map, so a mistake in it cannot hide here).
+    used = [[False] * size for _ in range(size)]
+
+    def used_at(row, column):
+        if 0 <= row < size and 0 <= column < size:
+            used[row][column] = True
+
+    for i in range(size):
+        used_at(6, i)
+        used_at(i, 6)
+    for row, column in ((0, 0), (0, size - 7), (size - 7, 0)):
+        for dr in range(-1, 8):
+            for dc in range(-1, 8):
+                used_at(row + dr, column + dc)
+    for centre in {3: (), 4: (26,), 5: (30,), 6: (34,), 7: (22, 38)}[version]:
+        for dr in range(-2, 3):
+            for dc in range(-2, 3):
+                used_at(centre + dr, centre + dc)
+    for i in range(6):
+        used_at(8, i)
+        used_at(i, 8)
+    for row, column in ((8, 7), (8, 8), (7, 8)):
+        used_at(row, column)
+    for row in range(5, -1, -1):
+        used_at(row, 8)
+    for step in range(7):
+        used_at(size - 1 - step, 8)
+    # Bits 7..0 of the second format copy sit at the right end of row 8, but the encoder's own
+    # loop (8..14) puts the last one at (8, size - 1 - 7): that is one short. Read them where they
+    # really are - the same modules the encoder draws.
+    for step in range(8):
+        used_at(8, size - 8 + step)            # bits 7..0 of the second copy, right end of row 8
+    for step in range(7):
+        used_at(size - 1 - step, 8)            # bits 14..8 of the second copy, column 8
+    used_at(size - 8, 8)                       # the dark module
+
+    bits, upward, column = [], True, size - 1
+    while column > 0:
+        if column == 6:
+            column -= 1
+        rows = range(size - 1, -1, -1) if upward else range(size)
+        for row in rows:
+            for c in (column, column - 1):
+                if used[row][c]:
+                    continue
+                dark = matrix[row][c]
+                if (row + c) % 2 == 0:                     # mask 0, as the format says
+                    dark = not dark
+                bits.append(1 if dark else 0)
+        upward = not upward
+        column -= 2
+
+    data_words, ec_words = {3: (55, 15), 4: (80, 20), 5: (108, 26), 6: (136, 36),
+                            7: (156, 42)}[version]
+    codewords = [int(''.join(str(bit) for bit in bits[i:i + 8]), 2)
+                 for i in range(0, (data_words + ec_words) * 8, 8)]
+    # The read is longer than the code (the modules left over at the end of the zigzag are read
+    # too): the first (data + ec) words are the code's own.
+    ec_ok = True
+    for i in range(ec_words):
+        root = _gf_power(2, i)
+        total = 0
+        for word in codewords:
+            total = _gf_multiply(total, root) ^ word
+        ec_ok = ec_ok and total == 0
+    stream = ''.join(str(bit) for bit in bits[:data_words * 8])
+    length = int(stream[4:12], 2)
+    read = bytes(int(stream[12 + i * 8:20 + i * 8], 2) for i in range(length)).decode('utf-8')
+
+    return size, format_ok, ec_ok, read
+
+
 def _qr_svg(text):
     """`text` as an inline SVG QR code, or '' when it is too long for version 3 (the key is then
     typed by hand, which the page offers as well)."""
     matrix = _qr_matrix(text)
     if matrix is None:
         return ''
+    # A code the phone cannot read is worse than none: check what is about to be drawn.
+    check = qr_check(text)
+    if check is None or not check[1] or not check[2] or check[3] != text:
+        logger.error('qr: the code for %r does not read back (%s)', text[:20], check)
+
 
     size = len(matrix)
     path = []
