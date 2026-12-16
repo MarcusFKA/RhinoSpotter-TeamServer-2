@@ -1336,26 +1336,31 @@ def _gf_power(x, power):
 
 
 def _rs_generator(degree):
-    """The Reed-Solomon generator polynomial of `degree` terms."""
+    """The Reed-Solomon generator polynomial (x - a^0)(x - a^1)... of `degree` terms, highest
+    power first, without the leading 1: for degree 10 that is
+    [216, 194, 159, 111, 199, 94, 95, 113, 157, 193]."""
     poly = [1]
     for i in range(degree):
-        poly = [0] + poly
         root = _gf_power(2, i)
-        for j in range(len(poly) - 1):
-            poly[j] ^= _gf_multiply(poly[j + 1], root)
+        # Multiply poly by (x + root); GF(256) adds with XOR, so x + root == x - root.
+        poly = poly + [0]
+        for j in range(len(poly) - 1, 0, -1):
+            poly[j] ^= _gf_multiply(poly[j - 1], root)
 
-    return poly[:-1]
+    return poly[1:]
 
 
 def _rs_remainder(data, degree):
     """The `degree` error-correction codewords of `data`."""
+    # The generator without its leading 1: term j belongs to the power degree-j, which stands one
+    # place right of the data word that is being divided out.
     generator = _rs_generator(degree)
     remainder = list(data) + [0] * degree
     for i in range(len(data)):
         factor = remainder[i]
         if factor:
             for j, term in enumerate(generator):
-                remainder[i + j] ^= _gf_multiply(term, factor)
+                remainder[i + 1 + j] ^= _gf_multiply(term, factor)
 
     return remainder[-degree:]
 
@@ -1409,18 +1414,24 @@ def _qr_matrix(text):
         for _ in range(10):
             remainder = (remainder << 1) ^ ((remainder >> 9) * 0x537)
         drawn = (value << 10 | remainder) ^ 0x5412
-        for i in range(15):
-            dark = (drawn >> i) & 1 == 1
-            if i < 6:
-                place(8, i, dark)
-                place(i, 8, dark)
-            elif i < 8:
-                place(8, i + 1, dark)
-                place(i + 1, 8, dark)
-            else:
-                place(8, size - 15 + i, dark)
-                place(size - 15 + i, 8, dark)
-        place(size - 8, 8, True)
+        # The format is 15 bits, bit 14 (the top one) first: it sits at (8, 0), the last bit at
+        # (8, 8). Written out by hand, because the modules around it are not a straight run.
+        dark = [bit == '1' for bit in f'{drawn:015b}']          # index 0 = bit 14
+        # Copy 1, around the top left finder: (8,0)..(8,5), (8,7), (8,8), (7,8), (5,8)..(0,8).
+        for column in range(6):
+            place(8, column, dark[column])
+        place(8, 7, dark[6])
+        place(8, 8, dark[7])
+        place(7, 8, dark[8])
+        for row in range(5, -1, -1):
+            place(row, 8, dark[9 + (5 - row)])
+        # Copy 2: bits 14..8 downwards in column 8 under the top left finder, bits 7..0 in row 8
+        # at the right end.
+        for step in range(7):
+            place(size - 1 - step, 8, dark[step])
+        for step in range(8):
+            place(8, size - 8 + step, dark[7 + step])
+        place(size - 8, 8, True)                                # the dark module
 
     draw_format(0)
 
