@@ -1545,6 +1545,9 @@ authenticator app - FreeOTP, Aegis, Google Authenticator, 1Password, all of them
        placeholder="123456">
 <button class="primary">Turn on the two-step login</button></form>
 """
+    # A way back to the profile: this page hangs off /me, and its side bar is a commander's.
+    body = f'{body}<p><a class="button" href="/me">Back to my profile</a></p>'
+
     return _page('Two-step login', body, '/me/two-step', request=request)
 
 

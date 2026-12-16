@@ -2351,8 +2351,28 @@ def my_profile(request: fastapi.Request, done: str = '', error: str = ''):
         f'{rename}</select></label>'
         f'<p class="dim">The old key stops working at once: put the new one into EDMC.</p>'
         f'<button class="primary">Make a new key</button></form></section>'
-        f'{_discord_box(request, account)}'),
+        f'{_two_step_box(account)}{_discord_box(request, account)}'),
         '/me', admin=False, message=message or _pending_message())
+
+
+def _two_step_box(account):
+    """The two-step login part of the profile: where it stands, and the way to set it up or
+    turn it off. The page itself is the Discord UI's `/me/two-step` (it brings the QR code)."""
+    if account.totp_secret:
+        state = ('<p>Two-step login: <b>on</b>. After the password the server asks for the 6 '
+                 'digits of your authenticator app.</p>'
+                 '<p><a class="button" href="/me/two-step">Manage the two-step login</a></p>')
+    elif account.password_hash:
+        state = ('<p>Two-step login: <b>off</b>. A code from an authenticator app can be asked '
+                 'for after the password.</p>'
+                 '<p><a class="button" href="/me/two-step">Set up the two-step login</a></p>')
+    else:
+        state = ('<p>Two-step login: <b>off</b>. Set your own password first: the two-step '
+                 'login is a second lock on it.</p>'
+                 '<p><a class="button" href="/me/password">Set a password</a></p>')
+
+    return (f'<section class="box"><h2>Two-step login</h2>{state}'
+            f'<p class="dim">Optional. The password keeps working without it.</p></section>')
 
 
 def _discord_box(request, account):
