@@ -1,3 +1,18 @@
+## 2.0.55
+
+- **`update.bat` erreicht den Dienst jetzt auch, wenn die Dateien schon aktuell sind.** Stand in
+  `deposits_update.main()` die Version im Ordner bereits auf der des neuesten Releases, brach
+  `apply` mit "Up to date: ..." und Rueckgabecode 1 ab - **bevor** die Dienst-Pruefung kam. Ein
+  Dienst, der noch den alten Code im Speicher hielt, wurde damit nie neu gestartet, auch nicht mit
+  Administratorrechten. Betroffen war jeder zweite Lauf: der erste kopiert die Dateien, der zweite
+  sagt nur noch "Up to date".
+  - `apply` bei gleicher Version **und** laufendem Dienst geht jetzt weiter: stoppen, kopieren
+    (dieselben Dateien), starten. `check` bleibt unveraendert, und ohne Dienst bleibt es beim
+    bisherigen Abbrechen.
+  - Eine Zeile sagt, was gerade passiert: "Files of X are already in this folder; a service holds
+    them only after a restart - stopping it, copying, starting it again."
+- phase1 49/49.
+
 ## 2.0.54
 
 - **Die Update-Pruefung schaut jetzt auch beim Oeffnen der Admin-Seite nach.** Der Thread in

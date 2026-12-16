@@ -23,7 +23,7 @@ import time
 import urllib.request
 import zipfile
 
-VERSION = '2.0.54'
+VERSION = '2.0.55'
 
 # Newest release tag of the server's last check (deposits_server._update_check).
 found = None
@@ -384,11 +384,19 @@ def main(argv):
 
     if not newer(tag):
         print(f'Up to date: {VERSION} (newest release {tag}).')
-        return 1
+        # `apply` on an equal version is how a service gets the files that are already in the
+        # folder: the running process still holds the old code (2.0.55). Stopping, copying the
+        # same files and starting again is what makes it load them.
+        if command != 'apply' or not _service():
+            return 1
 
     if command == 'check':
         print(f'Update available: {tag} (running {VERSION}). Run update.sh / update.bat.')
         return 0
+
+    if not newer(tag):
+        print(f'Files of {VERSION} are already in this folder; a service holds them only after '
+              f'a restart - stopping it, copying, starting it again.')
 
     try:
         archive = _download(tag)
