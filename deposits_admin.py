@@ -100,7 +100,9 @@ HEADERS = {
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'no-store',
     'Referrer-Policy': 'same-origin',
-    'Content-Security-Policy': ("default-src 'none'; style-src 'unsafe-inline'; "
+    # img-src 'self': the tab icon is an image, and default-src 'none' alone kept the browser
+    # from showing it (2.0.52). 'self' only: no picture from anywhere else.
+    'Content-Security-Policy': ("default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; "
                                 f"script-src {_script_hash(COPY_JS)} {_script_hash(OPEN_JS)}; "
                                 "form-action 'self'; frame-ancestors 'none'"),
 }

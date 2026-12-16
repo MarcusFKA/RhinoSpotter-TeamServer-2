@@ -1,3 +1,13 @@
+## 2.0.52
+
+- **Favicon wird wieder angezeigt.** Die Content-Security-Policy auf jeder Antwort sagte
+  `default-src 'none'` und hatte keinen `img-src` - damit durfte der Browser kein Bild laden,
+  auch keines von der eigenen Adresse. Das Tab-Icon ist ein Bild, also blieb es unsichtbar.
+  Jetzt steht `img-src 'self'` in der Policy: Bilder nur von dieser Seite, von nirgendwo sonst.
+  `/favicon.svg` und `/favicon.ico` wurden schon vorher mit 200 und richtigem Typ ausgeliefert -
+  am Server lag es nicht.
+- Tests nach der Aenderung: phase1 49/49, discord 31/31, requests 32/32, sharing 38/38.
+
 ## 2.0.51
 
 - **`docs/BETRIEB.md`: der ARR-Haken, der den Discord-Login bricht.** ARR schreibt von Haus aus
