@@ -1030,6 +1030,156 @@ def _migration_section():
             f'</form></div>{table}</section>')
 
 
+# --- the service page: a systemd unit for this installation, shown, not written ---------------
+# The admin UI runs as an ordinary user; /etc/systemd/system needs root. So the page works out the
+# unit file for THIS installation (folder, user, run_server.sh) and the four commands, and the
+# admin runs them. No sudo rule, nothing the web page can change in the system.
+SERVICE_NAME = 'rhinospotter'
+
+
+def _service_state():
+    """(unit dir, unit path, running, enabled, error) for this machine: systemd here, and whether
+    the unit exists. `error` says why the page cannot help on this system, '' when it can."""
+    if os.name == 'nt':
+        return '', '', False, False, 'Windows: use nssm (nssm install rhinospotter) or sc.exe create'
+    if not os.path.isdir('/run/systemd/system'):
+        return '', '', False, False, 'no systemd on this machine: run_server.sh under your own supervisor'
+
+    unit_dir = '/etc/systemd/system'
+    path = f'{unit_dir}/{SERVICE_NAME}.service'
+    running = enabled = False
+    if os.path.exists(path):
+        running = os.path.exists(f'/run/systemd/system/{SERVICE_NAME}.service') or os.path.exists(
+            f'/proc/1/root/run/systemd/system/{SERVICE_NAME}.service')
+        # enabled = a symlink in the wants folder
+        for wants in ('/etc/systemd/system/multi-user.target.wants',
+                      '/etc/systemd/system/default.target.wants'):
+            if os.path.exists(f'{wants}/{SERVICE_NAME}.service'):
+                enabled = True
+                break
+
+    return unit_dir, path, running, enabled, ''
+
+
+def _service_folder():
+    """The installation folder: this file's folder, where run_server.sh and .env live."""
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def _service_unit():
+    """The unit file for this installation, as text."""
+    folder = _service_folder()
+    if os.name == 'nt':
+        # systemd only exists on Linux; a Windows path in a unit file would be nonsense.
+        return ('# This server runs on Windows: systemd is not there.\n'
+                '# Use nssm: nssm install rhinospotter "' + folder + '\\run_server.bat"\n'
+                '#         nssm set rhinospotter AppDirectory "' + folder + '"\n'
+                '#         nssm set rhinospotter Start SERVICE_AUTO_START\n'
+                '#         nssm start rhinospotter\n')
+    try:
+        import pwd
+
+        user = pwd.getpwuid(os.getuid()).pw_name
+    except (ImportError, KeyError, AttributeError):
+        user = os.environ.get('USER') or os.environ.get('LOGNAME') or 'rhinospotter'
+
+    return f"""[Unit]
+Description=RhinoSpotter team server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={user}
+Group={user}
+WorkingDirectory={folder}
+# run_server.sh reads .env (as a shell script) and starts uvicorn on HOST:PORT.
+ExecStart={folder}/run_server.sh
+Restart=always
+RestartSec=5
+# The server stops cleanly on SIGTERM (uvicorn); give it a moment for the last write.
+TimeoutStopSec=30
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def _service_commands(unit_dir):
+    """The commands, one per line, to install and start the service."""
+    return [f'sudo tee {unit_dir}/{SERVICE_NAME}.service > /dev/null   # then paste the text above',
+            'sudo systemctl daemon-reload',
+            f'sudo systemctl enable --now {SERVICE_NAME}',
+            f'sudo systemctl status {SERVICE_NAME} --no-pager',
+            f'journalctl -u {SERVICE_NAME} -n 50 --no-pager']
+
+
+def _service_line():
+    """The line on the control room: whether this installation runs as a service, and the way to
+    the page that shows the unit for it."""
+    unit_dir, path, running, enabled, error = _service_state()
+    if error:
+        state = f'<span class="dim">{_e(error)}</span>'
+    elif not os.path.exists(path):
+        state = '<span class="warn">not set up: the server stops when the session or the machine ends</span>'
+    elif running:
+        state = f'<span class="dim">running · enabled at boot: {"yes" if enabled else "no"}</span>'
+    else:
+        state = '<span class="warn">installed, but not running</span>'
+
+    return ('<section id="service"><div class="bar"><h2>Service</h2>'
+            f'{state}<a class="button" href="/service" style="margin-left:auto">Set up as a service</a>'
+            '</div></section>')
+
+
+def _service_page(request: fastapi.Request):
+    """`/service`: the unit file of this installation and the commands, for the main login."""
+    unit_dir, path, running, enabled, error = _service_state()
+    folder = _service_folder()
+    unit = _service_unit()
+    commands = '\n'.join(_service_commands(unit_dir or '/etc/systemd/system'))
+
+    if error:
+        head = f'<p class="bad">{_e(error)}</p>'
+        tail = ''
+    else:
+        if not os.path.exists(path):
+            head = (f'<p>This installation is not a service yet. A reboot or a closed session ends '
+                    f'the server, and the team cannot upload.</p>')
+        else:
+            head = (f'<p>The service <span class="mono">{_e(SERVICE_NAME)}.service</span> exists: '
+                    f'{"running" if running else "not running"}, '
+                    f'{"enabled" if enabled else "not enabled"} at boot.</p>')
+        tail = (f'<p class="dim">The page cannot write it: {_e(unit_dir)} belongs to root, and this '
+                f'admin page runs as an ordinary user. The commands below do it.</p>'
+                f'<p class="dim">The unit runs <span class="mono">run_server.sh</span> in '
+                f'<span class="mono">{_e(folder)}</span>, so <span class="mono">.env</span> with '
+                f'HOST, PORT, ADMIN_HOST and the database path is read as before. A service that '
+                f'started uvicorn itself would ignore HOST and PORT in .env.</p>')
+
+    return _page('Service', f"""
+<section class="box"><h2>Run as a service</h2>{head}{tail}</section>
+<section class="box"><h2>The unit file</h2>
+<p class="dim">Written for this installation: folder and user are taken from the running server.</p>
+<pre class="mono">{_e(unit)}</pre></section>
+<section class="box"><h2>The commands</h2>
+<pre class="mono">{_e(commands)}</pre>
+<p class="dim">After <span class="mono">enable --now</span> the server starts at boot without a
+login. Stop the one started by hand first, or it holds the port:
+<span class="mono">systemctl stop {_e(SERVICE_NAME)}</span> is the service, the manual one ends with
+Ctrl+C in its window.</p></section>""", '/service', admin=True)
+
+
+@app.get('/service')
+def service_page(request: fastapi.Request):
+    if not _is_main():
+        return _not_allowed()
+
+    return _service_page(request)
+
+
 @app.get('/')
 def home():
     # A commander's own page is /deposits; the control room belongs to the admins.
@@ -1065,6 +1215,7 @@ def home():
                       '<button class="ghost">Back up now</button></form>')
 
     migration = _migration_section() if _admin.get(None) == '' else ''
+    service = _service_line() if _admin.get(None) == '' else ''
     deposit_counts = (f'<span class="big" id="live">{live}</span>'
                       f'<span class="dim" id="deleted">{deleted} deleted</span>')
 
@@ -1090,7 +1241,8 @@ Undo a delete: restore one.</span></div>
 <div class="panel scroll" style="padding:8px 16px"><table><tr><th>File</th><th>Size</th></tr>
 {backup_rows}</table></div>
 </section>
-{migration}""", '/')
+{migration}
+{service} """, '/')
 
 
 def _role_filter(commanders, waiting, role):

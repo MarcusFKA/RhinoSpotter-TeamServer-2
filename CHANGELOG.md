@@ -1,3 +1,17 @@
+## 2.0.39
+
+- **Neue Seite `/service`** (nur Haupt-Login, aus dem Control room erreichbar): zeigt, ob diese
+  Installation als Dienst laeuft, und sonst die fertige `systemd`-Unit fuer genau diese
+  Installation - `WorkingDirectory` und `User` aus dem laufenden Prozess, `ExecStart` auf
+  `run_server.sh` (damit `HOST`, `PORT` und `.env` gelesen werden wie bisher), `Restart=always`,
+  `WantedBy=multi-user.target`. Darunter die vier Befehle (`tee`, `daemon-reload`,
+  `enable --now`, `status`, `journalctl`).
+- Die Seite **schreibt nichts**: `/etc/systemd/system` gehoert root, die Admin-UI laeuft als
+  normaler Benutzer. Keine `sudo`-Regel, kein Befehl aus der Weboberflaeche.
+- Auf **Windows** nennt die Seite `nssm` statt einer Unit, auf Systemen ohne systemd den Hinweis,
+  den eigenen Supervisor zu nehmen.
+- Control room: neue Zeile "Service" mit dem Zustand (eingerichtet / laeuft / beim Boot aktiviert).
+
 ## Datenpflege 2026-12-16 (kein Code)
 
 - Audit-Log der Produktions-DB aufgeraeumt: 69 Zeilen aus Testlaeufen (133721, 141837), dem
