@@ -20,6 +20,12 @@
   in jeder DB aber `revoked` (0/1) + `created_time` - jede Freigabe-Aenderung brach mit
   `table share_event has no column named action` ab (HTTP 500 auf `/deposits/<id>/sharing`,
   betraf auch den Download-Pfad `share_news`/`share_changes`).
+- **Depleted laesst sich auf der Deposits-Seite setzen und zuruecknehmen.** Bisher kam die Marke
+  nur vom Plugin-Upload; wer sie in der Oberflaeche setzen wollte, fand keinen Weg. Jede eigene
+  Zeile hat jetzt einen Knopf `Depleted` (setzt Marke, Zeit und Name) bzw. `Mined again` (nimmt
+  sie zurueck, `mined_again_time` wird gesetzt). Route `POST /deposits/{id}/depleted`, nur der
+  Spotter selbst, nicht bei geloeschten Funden, mit neuem `rev` und Audit-Zeile
+  `deposit.depleted`.
 - **Tests:** Sharing **46/46**, Phase 1 **49/49**, Discord **31/31**, Requests **32/32**; die
   neuen Wege zusaetzlich von Hand gegen eine Kopie der Produktions-DB geprueft (anlegen,
   anmelden mit dem Zufallspasswort, Passwort neu setzen, altes Passwort abgelehnt).

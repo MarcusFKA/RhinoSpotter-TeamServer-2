@@ -3378,6 +3378,24 @@ def _deposit_row(d, back, place, mine=False, groups=(), others=()):
     if d.depleted:
         since = f'{d.depleted_time:%Y-%m-%d}' if d.depleted_time else 'yes'
         depleted = f'<span class=warn>{since}</span>'
+
+    # The spotter marks their own find depleted, or takes the mark back. A depleted deposit is
+    # not deleted: it stays in the list with its date.
+    if mine and not d.deleted_time:
+        if d.depleted:
+            depleted += (f'<form method="post" action="/deposits/{d.id}/depleted" '
+                         f'class="inline"><input type="hidden" name="csrf" '
+                         f'value="{_e(_CSRF.get())}">'
+                         f'<input type="hidden" name="back" value="{_e(back)}">'
+                         f'<input type="hidden" name="depleted" value="0">'
+                         f'<button>Mined again</button></form>')
+        else:
+            depleted += (f'<form method="post" action="/deposits/{d.id}/depleted" '
+                         f'class="inline"><input type="hidden" name="csrf" '
+                         f'value="{_e(_CSRF.get())}">'
+                         f'<input type="hidden" name="back" value="{_e(back)}">'
+                         f'<input type="hidden" name="depleted" value="1">'
+                         f'<button>Depleted</button></form>')
     spotter = d.commander.name if d.commander else ''
     where = ''
     if d.latitude is not None and d.longitude is not None:
@@ -3687,6 +3705,53 @@ async def share_many(request: fastapi.Request):
     _log(f'sharing for {len(picked)} deposits: ' + ', '.join(parts))
 
     return _back(_with_note(back, 'Sharing set: ' + ', '.join(parts) + '.'))
+
+
+@app.post('/deposits/{deposit_id}/depleted')
+async def mark_depleted(request: fastapi.Request, deposit_id: int):
+    """Set or clear the Depleted mark of a find: only its spotter, on a deposit that is not
+    deleted. `depleted=1` marks it now, `depleted=0` takes the mark back ("mined again")."""
+    form = request.state.form
+    back = _form_get(form, 'back', '/deposits')
+    wanted = _form_get(form, 'depleted') == '1'
+
+    if not deposits_login.csrf_ok(request, _form_get(form, 'csrf')):
+        raise fastapi.HTTPException(403)
+
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        deposit = session.get(deposits_orm.Deposit, deposit_id)
+        if deposit is None:
+            raise fastapi.HTTPException(404)
+
+        names = _my_names(session, request.state.account_id, main=_is_main())
+        if deposit.commander_id not in {c.id for c in names}:
+            return _back(_with_note(back, 'That is not one of your deposits.', bad=True))
+
+        if deposit.deleted_time is not None:
+            return _back(_with_note(back, 'That deposit is deleted.', bad=True))
+
+        if wanted and not deposit.depleted:
+            deposit.depleted = True
+            deposit.depleted_time = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+            deposit.depleted_by = session.get(deposits_orm.Commander, deposit.commander_id)
+            deposit.mined_again_time = None
+        elif not wanted and deposit.depleted:
+            deposit.depleted = False
+            deposit.depleted_time = None
+            deposit.depleted_by = None
+            deposit.mined_again_time = datetime.datetime.now(
+                datetime.timezone.utc).replace(tzinfo=None)
+
+        deposit.rev = deposits_util.next_rev(session)
+        deposits_util.audit(session, 'deposit.depleted', actor=_admin.get(None) or 'main',
+                            subject=str(deposit_id), commander_id=deposit.commander_id,
+                            detail={'depleted': deposit.depleted})
+        session.commit()
+
+    _log(f'deposit {deposit_id} depleted={wanted}')
+
+    return _back(_with_note(back, 'Marked depleted.' if wanted else 'Marked mined again: '
+                                                                  'active.'))
 
 
 @app.post('/deposits/{deposit_id}/delete')
