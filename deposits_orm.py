@@ -250,9 +250,12 @@ class ShareEvent(Declarative_Base):
     commander_id:   Mapped[int] = mapped_column(ForeignKey("commander.id", ondelete="CASCADE"),
                                                 nullable=False)
     deposit_id:     Mapped[int | None] = mapped_column(Integer, nullable=True)
-    action:         Mapped[str] = mapped_column(String(20), nullable=False)
+    # The column the dbs have is `revoked` (0 = granted, 1 = revoked), not an `action` string,
+    # and `created_time` rather than `time`: writing a share failed with
+    # "table share_event has no column named action" (2.0.60).
+    revoked:        Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     rev:            Mapped[int | None] = mapped_column(Integer, nullable=True)
-    time:           Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    created_time:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class GroupWebhook(Declarative_Base):

@@ -113,6 +113,20 @@ def needs_rehash(stored):
         return True
 
 
+def random_password(length=14):
+    """A password an admin hands over once: letters, digits and a few signs that survive being
+    read out loud. Every class at least once, so password_problem() accepts it."""
+    letters = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ'
+    digits = '23456789'
+    signs = '!$%*+?'
+    alphabet = letters + digits + signs
+    pool = ([secrets.choice(letters) for _ in range(length - 3)]
+            + [secrets.choice(digits), secrets.choice(signs), secrets.choice(alphabet)])
+    secrets.SystemRandom().shuffle(pool)
+
+    return ''.join(pool)
+
+
 def password_problem(password, admin=False):
     """Why `password` cannot be used (a sentence for the user), or None.
     Length counts characters; spaces inside are allowed (a passphrase)."""

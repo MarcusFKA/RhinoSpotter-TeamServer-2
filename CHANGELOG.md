@@ -1,3 +1,22 @@
+## 2.0.60
+
+- **Neue Konten lassen sich in der Oberflaeche anlegen.** Auf `/accounts` steht ein Kasten
+  "New account": Commander-Name eingeben, fertig. Der Server macht ein **Zufallspasswort**
+  (einmal sichtbar, danach nie wieder), legt das Konto freigegeben an (`must_change_pw`), gibt
+  dem Namen einen **frischen Access-Key** und haengt ihn an das neue Konto. Audit-Zeile
+  `account.new`. Bisher entstanden Konten nur ueber Einladungscodes oder Discord - und die
+  Einladung legt seit dem Wegfall der Einmal-Links ein Konto **ohne** Passwort an.
+- **"New password" je Konto.** Setzt ein neues Zufallspasswort (einmal sichtbar), setzt
+  `must_change_pw` wieder und **beendet alle anderen Sitzungen** dieses Kontos. Audit-Zeile
+  `password.reset`. Der Haupt-Login und das Systemkonto `--` sind ausgenommen.
+- **`share_event` heisst im Modell jetzt wie in der Datenbank.** Es stand dort `action` + `time`,
+  in jeder DB aber `revoked` (0/1) + `created_time` - jede Freigabe-Aenderung brach mit
+  `table share_event has no column named action` ab (HTTP 500 auf `/deposits/<id>/sharing`,
+  betraf auch den Download-Pfad `share_news`/`share_changes`).
+- **Tests:** Sharing **46/46**, Phase 1 **49/49**, Discord **31/31**, Requests **32/32**; die
+  neuen Wege zusaetzlich von Hand gegen eine Kopie der Produktions-DB geprueft (anlegen,
+  anmelden mit dem Zufallspasswort, Passwort neu setzen, altes Passwort abgelehnt).
+
 ## 2.0.59
 
 - **Freigaben lassen sich in der Oberflaeche setzen.** Bisher zeigte `/deposits` die Freigabe nur

@@ -1807,6 +1807,11 @@ def accounts_page(done: str = '', error: str = ''):
                 f'placeholder="type {_e(account.name)}" required>'
                 f'<button class="danger">Delete the account</button></form></details>')
 
+        reset = ''
+        if not main:
+            reset = (f'<form method="post" action="/accounts/{account.id}/password" '
+                     f'class="inline"><button>New password</button></form>')
+
         cards.append(
             f'<div class="card"><div class="head"><b>{_e(account.name)}</b>'
             f'{_account_state(account)}</div>'
@@ -1816,7 +1821,7 @@ def accounts_page(done: str = '', error: str = ''):
             f'<p class="dim">{"Admin login: ADMIN_PASSWORD in .env on the server." if main else ""}'
             f'{"Discord: linked" if account.discord_id else ""}'
             f'{" · two-step: on" if account.totp_secret else ""}</p>'
-            f'{move}{delete}</div>')
+            f'{move}{reset}{delete}</div>')
 
     message = ''
     if done == 'delete':
@@ -1826,11 +1831,122 @@ def accounts_page(done: str = '', error: str = ''):
     elif done == 'unlink':
         message = 'The name has its own login now: it sets a password on its next login.'
 
+    make = ''
+    if _is_main():
+        make = (f'<form method="post" action="/accounts/new" class="box">'
+                f'<h2>New account</h2>'
+                f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
+                f'<label><b>Commander name</b><input name="name" maxlength="{MAX_NAME}" '
+                f'placeholder="the name they upload with" required></label>'
+                f'<p class="dim">The password is made at random and shown once. The person has '
+                f'to set its own password on the first login; the access key is made fresh.</p>'
+                f'<button class="primary">Make the account</button></form>')
+
     return _page('Accounts', (
+        make +
         f'<p class="dim">One login per player, with one or more commander names. '
         f'A new name is made on <a href="/commanders">Commanders</a>.</p>'
         f'<div class="cards crew">{"".join(cards)}</div>'),
         '/accounts', message=message or error or _pending_message())
+
+
+@app.post('/accounts/new')
+async def new_account(request: fastapi.Request):
+    """A new login with a random password (shown once), a commander name with a fresh access key
+    and `must_change_pw`: the person replaces the password on its first login."""
+    form = request.state.form
+    name = _form_get(form, 'name').strip()
+
+    if not _is_main():
+        return _not_allowed(_admin.get(None))
+
+    if not _name_ok(name):
+        return _back('/accounts?error=' + urllib.parse.quote('That name cannot be used.'))
+
+    password = deposits_auth.random_password()
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        taken = session.scalar(sa.select(deposits_orm.Commander)
+                               .where(deposits_orm.Commander.name == name,
+                                      deposits_orm.Commander.deleted_time.is_(None)))
+        if taken is not None:
+            return _back('/accounts?error=' + urllib.parse.quote(
+                f'"{name}" exists already.'))
+
+        account = deposits_orm.Account(name=name,
+                                       created_time=datetime.datetime.now(),
+                                       password_hash=deposits_auth.hash_password(password),
+                                       approved_time=datetime.datetime.now(),
+                                       must_change_pw=True)
+        session.add(account)
+        session.flush()
+
+        role = deposits_util.lookup(session, deposits_orm.Role, 'user')
+        commander = deposits_orm.Commander(name=name, access_key=secrets.token_hex(32),
+                                           active=True, role=role, account_id=account.id,
+                                           is_main=True)
+        session.add(commander)
+        session.flush()
+
+        deposits_util.audit(session, 'account.new', actor=_admin.get(None) or 'main',
+                            subject=name, account_id=account.id,
+                            detail={'name': name, 'commander_id': commander.id})
+        session.commit()
+        account_id, commander_id = account.id, commander.id
+
+    _log(f'account {name!r} made, commander {commander_id}')
+
+    # The password is in this page and nowhere else: not in the log, not in the db in clear.
+    body = (f'<h2>Account made: {_e(name)}</h2>'
+            f'<p class="bad">This password is shown once. Copy it now and hand it over; '
+            f'it cannot be shown again.</p>'
+            f'<p class="mono" style="font-size:18px;padding:10px;background:#111;'
+            f'border-radius:6px;display:inline-block">{_e(password)}</p>'
+            f'<p class="dim">The person logs in with this name and password and has to set '
+            f'a new password right away. The access key is on the profile under '
+            f'&quot;My profile&quot; after that.</p>'
+            f'<p><a class="button" href="/accounts">Back to Accounts</a></p>')
+
+    return _page('Account made', body, '/accounts', admin=True)
+
+
+@app.post('/accounts/{account_id}/password')
+async def reset_password(request: fastapi.Request, account_id: int):
+    """Set a new random password for a login (shown once) and make it change it: `must_change_pw`
+    is set again, so the old password cannot be used after this."""
+    if not _is_main():
+        return _not_allowed(_admin.get(None))
+
+    if account_id == deposits_orm.ACCOUNT_SYSTEM[0]:
+        return _not_allowed(_admin.get(None))
+
+    password = deposits_auth.random_password()
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        account = session.get(deposits_orm.Account, account_id)
+        if account is None:
+            raise fastapi.HTTPException(404)
+
+        account.password_hash = deposits_auth.hash_password(password)
+        account.must_change_pw = True
+        # Every other session of that login ends: the password changed.
+        session.execute(sa.delete(deposits_orm.Session)
+                        .where(deposits_orm.Session.account_id == account.id))
+        deposits_util.audit(session, 'password.reset', actor=_admin.get(None) or 'main',
+                            subject=account.name, account_id=account.id)
+        name = account.name
+        session.commit()
+
+    _log(f'password of account {name!r} reset')
+
+    body = (f'<h2>New password for {_e(name)}</h2>'
+            f'<p class="bad">Shown once. Copy it now and hand it over; it cannot be shown '
+            f'again.</p>'
+            f'<p class="mono" style="font-size:18px;padding:10px;background:#111;'
+            f'border-radius:6px;display:inline-block">{_e(password)}</p>'
+            f'<p class="dim">The login ends its other sessions, and the person has to set '
+            f'a new password right after signing in.</p>'
+            f'<p><a class="button" href="/accounts">Back to Accounts</a></p>')
+
+    return _page('Password set', body, '/accounts', admin=True)
 
 
 @app.post('/accounts/{account_id}/delete')

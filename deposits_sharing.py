@@ -352,9 +352,9 @@ def set_shares(session, deposit, shares, now=None):
     for scope, scope_id in added:
         for commander_id in _audience(session, deposit, scope, scope_id):
             session.add(deposits_orm.ShareEvent(commander_id=commander_id,
-                                                deposit_id=deposit.id, action='share',
+                                                deposit_id=deposit.id, revoked=0,
                                                 rev=_event_rev(session, commander_id),
-                                                time=now))
+                                                created_time=now))
 
     for scope, scope_id in removed:
         # Still visible through another share? Then nothing changes for that commander.
@@ -364,9 +364,9 @@ def set_shares(session, deposit, shares, now=None):
             if sees(session, commander_id, deposit):
                 continue
             session.add(deposits_orm.ShareEvent(commander_id=commander_id,
-                                                deposit_id=deposit.id, action='revoke',
+                                                deposit_id=deposit.id, revoked=1,
                                                 rev=_event_rev(session, commander_id),
-                                                time=now))
+                                                created_time=now))
 
     deposit.sharing = 'shared' if wanted else 'private'
     session.flush()
@@ -453,16 +453,16 @@ def share_news(session, commander_id, after):
     download sends the first as "deleted", the second listed again. Only the newest event of a
     deposit counts."""
     Event = deposits_orm.ShareEvent
-    statement = (sqlalchemy.select(Event.deposit_id, Event.action)
+    statement = (sqlalchemy.select(Event.deposit_id, Event.revoked)
                  .where(Event.commander_id == commander_id, Event.rev > after)
                  .order_by(Event.rev))
 
     newest = {}
-    for deposit_id, action in session.execute(statement).all():
-        newest[deposit_id] = action
+    for deposit_id, revoked in session.execute(statement).all():
+        newest[deposit_id] = revoked
 
-    gone = {deposit_id for deposit_id, action in newest.items() if action == 'revoke'}
-    given = {deposit_id for deposit_id, action in newest.items() if action != 'revoke'}
+    gone = {deposit_id for deposit_id, revoked in newest.items() if revoked}
+    given = {deposit_id for deposit_id, revoked in newest.items() if not revoked}
 
     return gone, given
 
@@ -479,6 +479,6 @@ def share_changes(session, commander_id, after, limit):
 
     granted, revoked = [], []
     for event in rows:
-        (revoked if event.action == 'revoke' else granted).append(event.deposit_id)
+        (revoked if event.revoked else granted).append(event.deposit_id)
 
     return (rows[-1].rev if rows else after), revoked, granted
