@@ -1,3 +1,13 @@
+## 2.0.47
+
+- **`docs/BETRIEB.md`** (Phase 5, Betrieb): Einrichten unter Linux und Windows, Betrieb als Dienst
+  (systemd-Unit, nssm, getrenntes Stop/Start), Erreichbarkeit mit Caddy fuer die Upload-API und
+  die Admin-Seite (`ADMIN_PROXY`, `ADMIN_TOTP`, SSH-Tunnel statt oeffentlicher Login-Seite,
+  Firewall, `TEAM_URL`), erste Einrichtung, Sicherung und Wiederherstellen, Update, eine
+  Fehlertabelle und die Einstellungen in `.env`.
+- README verweist im Kopf auf die Betriebsdoku; `PLAN.md`/`STATUS.md`: Phase 5 auf fertig.
+  Die v1-Migration entfaellt (es gab eine einzige v1-Installation).
+
 ## 2.0.46
 
 - Seite `/service`, Windows: die Befehle nennen **`nssm stop` und `nssm start` getrennt** statt

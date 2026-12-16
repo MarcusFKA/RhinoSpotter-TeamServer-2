@@ -8,6 +8,9 @@ or a VPS.
 Python 3.13 or newer with SQLite 3.35 or newer (`python3 -c "import sqlite3; print(sqlite3.sqlite_version)"`).
 FastAPI, Uvicorn, SQLAlchemy.
 
+**Running it for real** (a VPS or a machine that stays on): [docs/BETRIEB.md](docs/BETRIEB.md) -
+install, systemd / nssm, Caddy for https, backups, updates, what to do when it does not come up.
+
 ## Quick start
 
 1. **Install.** Run `./install.sh` (Linux / Raspberry Pi) or `install.bat` (Windows).
