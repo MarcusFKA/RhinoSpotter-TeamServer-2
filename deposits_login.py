@@ -310,10 +310,38 @@ def _account_hash(commander):
     return (account.password_hash or '') if account is not None else ''
 
 
+# The main login's two-step secret, kept in the `setting` table (it has no account row).
+MAIN_TOTP = 'main_totp_secret'
+MAIN_TOTP_LAST = 'main_totp_last'
+
+
+def main_totp(session):
+    """The main login's two-step secret ('' when off), from the `setting` table."""
+    row = session.get(deposits_orm.Setting, MAIN_TOTP)
+
+    return (row.value or '') if row is not None else ''
+
+
+def set_main_totp(session, secret, last=None):
+    """Store (or with secret '' remove) the main login's two-step secret."""
+    for name, value in ((MAIN_TOTP, secret), (MAIN_TOTP_LAST, last)):
+        row = session.get(deposits_orm.Setting, name)
+        if not value:
+            if row is not None:
+                session.delete(row)
+            continue
+        if row is None:
+            session.add(deposits_orm.Setting(name=name, value=str(value)))
+        else:
+            row.value = str(value)
+
+
 def _totp_secret(commander):
-    """The two-step secret of `commander`'s account ('' when off)."""
+    """The two-step secret of `commander`'s account ('' when off). For the main login
+    (`commander` None) it is the server's own, from the `setting` table."""
     if commander is None:
-        return ''
+        with deposits_orm.SessionFactory() as session:
+            return main_totp(session)
 
     with deposits_orm.SessionFactory() as session:
         account = session.get(deposits_orm.Account, commander.account_id)

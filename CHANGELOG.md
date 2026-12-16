@@ -1,3 +1,16 @@
+## 2.0.28
+
+- Zwei-Schritt-Login auch fuer den Haupt-Login (`--`): `/me` zeigt den Abschnitt mit Zustand und
+  Weg, `/me/two-step` richtet ihn ein. Der Schluessel liegt in der `setting`-Tabelle
+  (`main_totp_secret`), weil der Haupt-Login keine Kontozeile hat; Ausschalten fragt das
+  Admin-Passwort aus .env. Fuer ihn gibt es keine Recovery-Codes.
+- Zurueck-Zeilen ueber der Seitenleiste: "Back to my deposits" auf den Commander-Seiten,
+  "Back to my profile" auf den Profil-Unterseiten (/me/two-step, /me/password) und auf der
+  Fundliste.
+- `e2e/requests_e2e.py` an diese Fassung angepasst: CSRF steckt im Sitzungs-Cookie (kein
+  verstecktes Feld), `active` sendet den Zielzustand, `REGISTRATION_MODE=off` fuer die Suite
+  ohne Konten.
+
 ## 2.0.26
 
 - Zwei-Schritt-Login: der QR-Code ist wieder lesbar. Drei Fehler im selbst gebauten Encoder:

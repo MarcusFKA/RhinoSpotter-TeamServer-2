@@ -247,6 +247,9 @@ p { margin: 0; }
 .more > * { margin-bottom: 12px; } .more input { width: 100%; }
 .login > p { margin-top: 12px; } .login form { display: flex; flex-direction: column; gap: 8px; }
 .side .out { margin-top: auto; }
+.side .up { display: inline-flex; align-items: center; gap: 6px; min-height: 32px;
+  color: var(--dim); text-decoration: none; font-size: 13px; }
+.side .up:hover { color: var(--accent); }
 """
 
 LOGO = ('<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#f0a43a" '
@@ -542,6 +545,28 @@ def _who_box():
             f'<span class="dim">{_e(rights)}</span></div>')
 
 
+def _up_line(admin, here):
+    """The way back above the side bar's links: a commander's own pages are a branch off the
+    overview, so they get "Back to my deposits"; the main login gets nothing (its first link is
+    the control room already), and no page links back to itself."""
+    # /deposits IS the overview, so it must not link back to itself: there the way up is the
+    # profile. Every other commander page leads back to the deposits.
+    if admin or here in ('/deposits', '/deposits/'):
+        return ''
+
+    return '<a class="up" href="/deposits">&larr; Back to my deposits</a>'
+
+
+def _back_to_profile(here):
+    """A page one step deeper than the profile (/me/two-step, /me/discord): the way back to the
+    profile above the side bar's links, since the profile itself is the hub."""
+    # /me is the hub itself, /groups/webhooks has its own entry in the side bar.
+    if here in ('/me', '/groups/webhooks'):
+        return ''
+
+    return '<a class="up" href="/me">&larr; Back to my profile</a>'
+
+
 def _page(title, body, here='', admin=True, message='', status_code=200):
     """Whole page: side bar with `_nav(admin)` (`here` = the href marked current), `title` as h1,
     `message` above the body, then `body`."""
@@ -556,6 +581,7 @@ def _page(title, body, here='', admin=True, message='', status_code=200):
         f'<div class="shell"><aside class="side"><div class="brand">{LOGO}'
         f'<div><b>RHINOSPOTTER</b>'
         f'<span>team server {_e(deposits_update.VERSION)}</span></div></div>'
+        f'{_up_line(admin, here)}{_back_to_profile(here) if not admin else ""}'
         f'<nav aria-label="Sections">{links}</nav>{who}'
         f'<form class="out" method="post" action="/logout"><button>Log out</button></form></aside>'
         f'<main><h1>{_e(title)}</h1>{said}{body}</main></div>'), status_code)
@@ -2292,13 +2318,34 @@ def _mine(request):
 
 
 def _main_page(request):
-    """The main login's own page: the admin password is in .env, there is no profile."""
+    """The main login's own page: the admin password is in .env, there is no profile - but the
+    two-step login belongs to it as well (it is the key to everything)."""
     return _page('My profile', (
         '<section class="box"><h2>The main login</h2>'
         '<p>The admin password (ADMIN_PASSWORD) lives in .env on the server; this login has no '
         'profile of its own.</p>'
         '<p class="dim">Every account of the team is on <a href="/accounts">Accounts</a>.</p>'
-        '</section>'), '/me')
+        '</section>'
+        f'{_two_step_box_main()}'), '/me', admin=True)
+
+
+def _two_step_box_main():
+    """The main login's two-step section: on or off, and the way to `/me/two-step`. The secret is
+    kept in the `setting` table (the main login has no account row)."""
+    with deposits_orm.SessionFactory() as session:
+        on = bool(deposits_login.main_totp(session))
+
+    if on:
+        state = ('<p>Two-step login: <b>on</b>. After the admin password the server asks for the '
+                 '6 digits of your authenticator app.</p>'
+                 '<p><a class="button" href="/me/two-step">Manage the two-step login</a></p>')
+    else:
+        state = ('<p>Two-step login: <b>off</b>. A code from an authenticator app can be asked '
+                 'for after the admin password.</p>'
+                 '<p><a class="button" href="/me/two-step">Set up the two-step login</a></p>')
+
+    return (f'<section class="box"><h2>Two-step login</h2>{state}'
+            f'<p class="dim">Turning it off asks for the admin password.</p></section>')
 
 
 @app.get('/me')

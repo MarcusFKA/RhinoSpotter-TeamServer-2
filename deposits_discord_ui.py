@@ -18,6 +18,7 @@ import base64
 import datetime
 import json
 import logging
+import secrets
 import urllib.parse
 
 import fastapi
@@ -1068,7 +1069,7 @@ its own Discord login to this account: type <b>your password</b> for {admin._e(n
 <div class="panel" style="max-width:560px;padding:16px">
 {form}
 </div>
-""", '/me', )
+""", '/me/discord')
 
 
 def _tie_finish(request, user_id, user_name, roles):
@@ -1597,13 +1598,17 @@ def two_step_page(request: fastapi.Request, error: str = '', done: str = '', new
     """The two-step login of the logged-in account (2.0.21, optional): set it up with an
     authenticator app, turn it off again (with the password), and see the recovery codes once."""
     with deposits_orm.SessionFactory() as session:
-        account = session.get(deposits_orm.Account, request.state.account_id)
-        if account is None:
+        # The main login has no account row: its secret is the server's own (setting table).
+        main_login = admin._is_main()
+        account = None if main_login else session.get(deposits_orm.Account,
+                                                      request.state.account_id)
+        if not main_login and account is None:
             return admin._back('/login')
-        name = account.name
-        on = bool(account.totp_secret)
-        left = len(json.loads(account.recovery_codes)) if account.recovery_codes else 0
-        has_password = bool(account.password_hash)
+        name = deposits_orm.ACCOUNT_SYSTEM[1] if main_login else account.name
+        on = bool(deposits_login.main_totp(session) if main_login else account.totp_secret)
+        codes_stored = None if main_login else account.recovery_codes
+        left = len(json.loads(codes_stored)) if codes_stored else 0
+        has_password = True if main_login else bool(account.password_hash)
 
     problem = f'<p class="bad">{admin._e(error)}</p>' if error else ''
     good = f'<p class="good">{admin._e(done)}</p>' if done else ''
@@ -1632,7 +1637,7 @@ setting the two-step login up again gives you a new list.</p>
 <p class="dim">Turning it off asks for the password: someone at an unlocked browser must not be
 able to switch it off.</p>
 """
-    elif not has_password:
+    elif not has_password and not main_login:
         body = (f'{problem}{good}<p class="dim">Set your own password first: the two-step login '
                 f'is a second lock on the password, and turning it off asks for that password.</p>')
     else:
@@ -1683,9 +1688,22 @@ def two_step_on(request: fastapi.Request):
     # open: the member is about to log in again with the code the app shows now.
     proven_step = deposits_auth.totp_match(code, secret)
 
+    main_login = admin._is_main()
     plain, stored = deposits_auth.new_recovery_codes()
     now = admin._now()
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        if main_login:
+            # The main login has no account row: the secret lives in the `setting` table, and
+            # there are no recovery codes for it (the admin password is in .env on the server).
+            deposits_login.set_main_totp(session, secret, proven_step)
+            deposits_util.audit(session, 'two_step.on', account_id=deposits_orm.ACCOUNT_SYSTEM[0],
+                                subject=deposits_orm.ACCOUNT_SYSTEM[1],
+                                client=request.client.host if request.client else None, now=now)
+            session.commit()
+
+            return admin._back('/me/two-step?done=' + urllib.parse.quote(
+                'The two-step login is on.'))
+
         account = session.get(deposits_orm.Account, request.state.account_id)
         if account is None:
             return admin._back('/login')
@@ -1710,22 +1728,35 @@ def two_step_off(request: fastapi.Request):
     client = request.client.host if request.client else '?'
     now = admin._now()
 
+    main_login = admin._is_main()
+
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
-        account = session.get(deposits_orm.Account, request.state.account_id)
-        if account is None:
+        account = None if main_login else session.get(deposits_orm.Account,
+                                                      request.state.account_id)
+        if not main_login and account is None:
             return admin._back('/login')
 
-        if not deposits_auth.verify_password(account.password_hash, password):
-            admin._locked(client, failed=True, name=account.name)
+        # The main login answers with the admin password; an account with its own.
+        right = (secrets.compare_digest(password, deposits_login.PASSWORD) if main_login
+                 else deposits_auth.verify_password(account.password_hash, password))
+        if not right:
+            admin._locked(client, failed=True,
+                          name=deposits_orm.ACCOUNT_SYSTEM[1] if main_login else account.name)
 
             return admin._back('/me/two-step?error=' + urllib.parse.quote(
                 'That password is not right: the two-step login stays on.'))
 
-        account.totp_secret = None
-        account.totp_last = None
-        account.recovery_codes = None
-        deposits_util.audit(session, 'two_step.off', account_id=account.id,
-                            subject=account.name, client=client, now=now)
+        if main_login:
+            deposits_login.set_main_totp(session, '')
+            subject, account_id = deposits_orm.ACCOUNT_SYSTEM[1], deposits_orm.ACCOUNT_SYSTEM[0]
+        else:
+            account.totp_secret = None
+            account.totp_last = None
+            account.recovery_codes = None
+            subject, account_id = account.name, account.id
+
+        deposits_util.audit(session, 'two_step.off', account_id=account_id,
+                            subject=subject, client=client, now=now)
         session.commit()
 
     return admin._back('/me/two-step?done=' + urllib.parse.quote(

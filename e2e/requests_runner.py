@@ -39,7 +39,9 @@ env_file = OUT / 'test.env'
 env_file.write_text(f'ADMIN_PASSWORD={PASSWORD}\n'
                     f'ADMIN_HOST=127.0.0.1\n'
                     f'ADMIN_PORT={admin_port}\n'
-                    f'REGISTRATION_MODE=invite\n'
+                    # This suite is the team server without a login layer (it plays the admin
+                    # with "--"): the fork's accounts are not part of what it checks.
+                    f'REGISTRATION_MODE=off\n'
                     f'PORT={port}\n', encoding='utf-8')
 
 if (OUT / 'requests.db').exists():

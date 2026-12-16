@@ -118,18 +118,17 @@ def _admin_call(url, form=None):
 
 
 def admin_login():
-    """Log in as "--", then read the CSRF token from a page of the session (the login page
-    itself has no token). Returns the status of the login."""
-    global CSRF
+    """Log in as "--". Returns the status of the login.
+
+    This fork keeps the CSRF token in the session cookie itself (deposits_login.csrf_of() returns
+    it), so there is no hidden field to read from the page: the cookie travels with every request
+    the opener makes, which is what the guard compares against."""
     status, _ = _admin_call(ADMIN + "/login", {"name": "--", "password": PASSWORD})
-    _, page = _admin_call(ADMIN + "/")
-    found = re.search(r'name="csrf" value="([^"]*)"', page)
-    CSRF = found.group(1) if found else None
     return status
 
 
 def admin_post(path, form):
-    return _admin_call(ADMIN + path, {**form, "csrf": CSRF})
+    return _admin_call(ADMIN + path, form)
 
 
 def add_commander(name, trial=""):
@@ -191,8 +190,8 @@ def main():
     login_status = admin_login()
     admin_status, _ = _admin_call(ADMIN + "/")
     check("0 server answers /health and the admin UI takes the password (premise)",
-          status == 200 and login_status == 200 and admin_status == 200 and CSRF,
-          f"upload {status}, login {login_status}, admin {admin_status}, token {bool(CSRF)}")
+          status == 200 and login_status == 200 and admin_status == 200,
+          f"upload {status}, login {login_status}, admin {admin_status}")
     if status != 200 or admin_status != 200:
         return
 
@@ -275,9 +274,10 @@ def main():
     check("12 51 entries in one request: 413", status == 413, status)
 
     charlie = commander_id(names["Charlie"])
-    status, _ = admin_post(f"/commanders/{charlie}/active", {"active": 0})
+    # The form sends the value the commander should have afterwards: "1" enables, "0" disables.
+    status, _ = admin_post(f"/commanders/{charlie}/active", {"active": "0"})
     off, _ = submit(keys["Charlie"], [])
-    admin_post(f"/commanders/{charlie}/active", {"active": 1})
+    admin_post(f"/commanders/{charlie}/active", {"active": "1"})
     on, _ = submit(keys["Charlie"], [])
     check("13 admin disables Charlie: 401; enables: 200 again", off == 401 and on == 200, f"{off}, {on}")
 
