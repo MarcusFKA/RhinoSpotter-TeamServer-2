@@ -67,6 +67,10 @@ def backup(keep=BACKUPS_KEPT):
     for name in copies[:-keep]:
         try:
             os.remove(os.path.join(folder, name))
+        except FileNotFoundError:
+            # Another backup() of this process already removed it (update.bat makes one, the
+            # server another right after). Gone is what was wanted; no line (2.0.57).
+            pass
         except OSError as exc:
             # Locked on Windows: the new copy is made, the old one stays.
             print(f'backup: {name} not removed: {exc}', file=sys.stderr)

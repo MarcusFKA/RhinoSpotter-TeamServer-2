@@ -1,3 +1,15 @@
+## 2.0.57
+
+- **"backup: ... not removed: [WinError 2]" beim Start ist weg.** Beim Neustart laeuft
+  `deposits_util.backup()` zweimal dicht hintereinander (einmal aus `_install`, einmal beim
+  Serverstart). Der zweite Lauf will die aeltesten Kopien ueber `BACKUPS_KEPT` hinaus entfernen -
+  die erste Runde war schneller, und `os.remove` scheiterte mit "Datei nicht gefunden", was wie
+  ein Fehler aussah, obwohl die Datei genau so weg sein sollte.
+  - `FileNotFoundError` wird jetzt still uebergangen. Andere `OSError` (eine gesperrte Datei unter
+    Windows) melden sich weiter - dort bleibt die alte Kopie naemlich liegen.
+  - Geprueft: vier Laeufe, zwei Kopien bleiben, keine Zeile auf stderr.
+- phase1 49/49.
+
 ## 2.0.56
 
 - **`update.bat` laesst kein Konsolenfenster mehr zurueck.** `_start()` startete den Server mit
