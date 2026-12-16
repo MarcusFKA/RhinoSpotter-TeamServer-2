@@ -16,13 +16,14 @@ import os
 import re
 import shutil
 import signal
+import shutil
 import subprocess
 import sys
 import time
 import urllib.request
 import zipfile
 
-VERSION = '2.0.42'
+VERSION = '2.0.43'
 
 # Newest release tag of the server's last check (deposits_server._update_check).
 found = None
@@ -89,6 +90,85 @@ def _answers():
             return answer.status == 200
     except OSError:
         return False
+
+
+def _service():
+    """The Windows service that runs this folder (nssm), or None. A service starts the server
+    itself at boot, so an update must not stop or start a process of its own."""
+    if os.name != 'nt':
+        return None
+
+    try:
+        import winreg
+    except ImportError:
+        return None
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r'SYSTEM\CurrentControlSet\Services') as services:
+            for index in range(winreg.QueryInfoKey(services)[0]):
+                name = winreg.EnumKey(services, index)
+                try:
+                    with winreg.OpenKey(services, name + r'\Parameters') as params:
+                        app = winreg.QueryValueEx(params, 'Application')[0]
+                except OSError:
+                    continue
+                if os.path.normcase(str(app)) != os.path.normcase(os.path.join(HERE, 'run_server.bat')):
+                    continue
+                with winreg.OpenKey(services, name) as key:
+                    start = winreg.QueryValueEx(key, 'Start')[0]
+                return name, start == 2
+    except OSError:
+        return None
+
+    return None
+
+
+def _admin_rights():
+    """Whether this process runs elevated. Windows lets only an administrator start or stop a
+    service, so an update in a normal window cannot do it."""
+    if os.name != 'nt':
+        return True
+
+    try:
+        import ctypes
+
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except (AttributeError, OSError):
+        return False
+
+
+def _nssm(*args):
+    """Run nssm with `args`; (code, output). nssm is on the PATH (the service page says how);
+    else the copy that runs the service is used."""
+    exe = shutil.which('nssm') or r'C:\Program Files\nssm-2.24\win64\nssm.exe'
+    try:
+        done = subprocess.run([exe, *args], capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, f'{type(exc).__name__}: {exc}'
+
+    # nssm writes UTF-16 with a byte-order mark; without it the text is unreadable.
+    raw = (done.stdout or b'') + (done.stderr or b'')
+    for encoding in ('utf-16', 'utf-8', 'oem'):
+        try:
+            return done.returncode, raw.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+
+    return done.returncode, raw.decode('utf-8', 'replace')
+
+
+def _service_restart(name):
+    """Stop the service and start it again: the new files must be loaded. (code, output)."""
+    _nssm('stop', name)
+    # nssm stop waits for the process tree; give a slow stop its time (60 s).
+    for _ in range(60):
+        _, out = _nssm('status', name)
+        if 'SERVICE_STOPPED' in out:
+            break
+        time.sleep(1)
+
+    return _nssm('start', name)
 
 
 def _stop():
@@ -212,9 +292,10 @@ def _start():
         subprocess.Popen(command, cwd=HERE, stdout=log, stderr=log, start_new_session=True)
 
 
-def _install(tag, archive, state):
+def _install(tag, archive, state, service=None):
     """Backup, copy `archive`, run install.sh / install.bat; start the server again when
-    `state` is 'stopped'. Returns the exit code."""
+    `state` is 'stopped' and it is no service (a service is started by `_service_restart`).
+    Returns the exit code."""
     # .env read here, not on import of this module.
     import deposits_orm, deposits_util       # noqa: E401
 
@@ -236,7 +317,7 @@ def _install(tag, archive, state):
               f'The backup in backups/ holds the db from before.')
         code = 1
 
-    if state == 'stopped':
+    if state == 'stopped' and not service:
         _start()
         print('Server started again; log in logs/.')
 
@@ -278,6 +359,42 @@ def main(argv):
         print(f'Download of {tag} failed ({type(exc).__name__}); nothing changed, '
               f'the server keeps running. Try again later.')
         return 1
+
+    # A service starts the server itself at boot: stop it, copy, start it again - the update
+    # never kills a process of its own here (a service started by hand in a window would come
+    # back, and the new files must be loaded).
+    found = _service()
+    if found and not _admin_rights():
+        name = found[0]
+        print(f'The server runs as the service "{name}", and stopping a service needs '
+              f'administrator rights.\nNothing changed.\n'
+              f'Open the terminal as administrator (right-click, "Run as administrator") and run '
+              f'update.bat again. Or do it in three steps yourself:\n'
+              f'    nssm stop {name}\n'
+              f'    update.bat\n'
+              f'    nssm start {name}')
+        return 1
+
+    if found:
+        name, auto = found
+        print(f'Server runs as the service "{name}"'
+              f'{"" if auto else " (not started at boot)"}: stopping it.')
+        code, out = _nssm('stop', name)
+        if code != 0:
+            print(f'Stopping the service failed ({code}): {out.strip()}\n'
+                  f'Nothing changed. Try again in a moment, or stop it yourself: '
+                  f'nssm stop {name}')
+            return 1
+
+        code = _install(tag, archive, 'stopped')
+        code2, out = _service_restart(name)
+        if code2 != 0:
+            print(f'Files copied, but the service did not start ({code2}): {out.strip()}\n'
+                  f'Start it yourself: nssm start {name}; log in logs/.')
+            return 1
+
+        print(f'Service "{name}" started again; log in logs/.')
+        return code
 
     state = _stop()
 

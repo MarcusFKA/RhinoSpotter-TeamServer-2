@@ -1,3 +1,17 @@
+## 2.0.43
+
+- **`update.bat` / `deposits_update.py apply` kennen den Dienst.** Laeuft der Server als Dienst
+  (nssm, `Application` zeigt auf `run_server.bat` in diesem Ordner), dann stoppt das Update den
+  **Dienst** und startet ihn nach dem Kopieren wieder, statt einen eigenen Prozess zu beenden und
+  zu starten. Vorher haette ein `apply` im Dienstbetrieb `server.pid` verfolgt (die PID von
+  uvicorn, nicht des Dienstes) und danach einen zweiten Server neben dem Dienst gestartet.
+- **Ohne Administratorrechte** bricht `apply` mit einer klaren Meldung ab ("Open the terminal as
+  administrator ... Or do it in three steps yourself: nssm stop / update.bat / nssm start"), weil
+  Windows das Steuern eines Dienstes nur Administratoren erlaubt. `update.bat` fragt die Rechte
+  selbst per `Start-Process -Verb RunAs` an, wenn ein Dienst auf diesen Ordner zeigt.
+- Die nssm-Ausgabe wird als UTF-16 gelesen (nssm schreibt mit Byte-Order-Mark); vorher waren
+  `status`- und Fehlertexte unlesbar.
+
 ## 2.0.42
 
 - Seite `/service`, Windows: `nssm restart` kann mit `Unexpected status SERVICE_STOP_PENDING`
