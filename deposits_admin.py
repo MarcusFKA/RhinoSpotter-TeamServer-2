@@ -1157,9 +1157,12 @@ def _service_line():
 def _service_check():
     """The block under the steps: what to type to see whether it worked, per system."""
     if os.name == 'nt':
+        # stop and start apart, not `nssm restart`: restart gives up with
+        # "Unexpected status SERVICE_STOP_PENDING" while the server is still stopping.
         return ('nssm status rhinospotter\n'
                 'sc query rhinospotter\n'
-                'nssm restart rhinospotter        # after an update: loads the new files\n'
+                'nssm stop rhinospotter           # after an update: wait until status says\n'
+                'nssm start rhinospotter          # SERVICE_STOPPED, then start it again\n'
                 'nssm remove rhinospotter confirm # removes the service again')
 
     return '\n'.join(_service_commands('/etc/systemd/system'))
@@ -1171,9 +1174,13 @@ def _service_foot():
         return ('Close the window with the server you started by hand first, or the service finds '
                 'port 9000 taken. The service then starts at boot, without anyone logging in; '
                 '<span class="mono">nssm status rhinospotter</span> shows whether it runs. After an '
-                'update: <span class="mono">nssm restart rhinospotter</span>; it can stop the old '
-                'process only if nssm started it - a server started by hand in a window has to be '
-                'closed first, or the service waits for a port that stays taken.')
+                'update, stop and start it apart - <span class="mono">nssm stop rhinospotter</span>, '
+                'wait until <span class="mono">nssm status</span> says SERVICE_STOPPED, then '
+                '<span class="mono">nssm start rhinospotter</span>: '
+                '<span class="mono">nssm restart</span> gives up with "Unexpected status '
+                'SERVICE_STOP_PENDING" while the server is still stopping. And a server started by '
+                'hand in a window has to be closed first, or the service waits for a port that '
+                'stays taken.')
 
     return ('After <span class="mono">enable --now</span> the server starts at boot without a '
             'login. Stop the one started by hand first, or it holds the port: '

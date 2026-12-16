@@ -1,3 +1,10 @@
+## 2.0.46
+
+- Seite `/service`, Windows: die Befehle nennen **`nssm stop` und `nssm start` getrennt** statt
+  `nssm restart` - `restart` gibt mit `Unexpected status SERVICE_STOP_PENDING` auf, solange der
+  Server noch herunterfaehrt (er schreibt beim Beenden noch ein Backup). Der Text darunter sagt
+  dazu, dass man wartet, bis `nssm status` `SERVICE_STOPPED` meldet.
+
 ## 2.0.45
 
 - **`nssm restart rhinospotter` bricht nicht mehr mit `Unexpected status SERVICE_STOP_PENDING`
