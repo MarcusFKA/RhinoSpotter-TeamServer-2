@@ -695,8 +695,10 @@ def _backups():
 
 
 def _release_line():
-    """(lamp class, HTML line) of the release check for the banner."""
-    found = deposits_update.found
+    """(lamp class, HTML line) of the release check for the banner. Asks GitHub when the last
+    answer is over an hour old: the thread in deposits_server only asks once a day, so a release
+    published while the server runs stayed unseen (2.0.54)."""
+    found = deposits_update.refresh()
 
     if found and deposits_update.newer(found):
         return 'warn', (f'<span class="warn">Release {_e(found)} available</span>: '
@@ -705,7 +707,7 @@ def _release_line():
     if found:
         return '', 'Server running · release current'
 
-    return 'off', 'Server running · release not checked yet, or no network'
+    return 'off', 'Server running · release not checked yet, or no network (retried hourly)'
 
 
 def _login_state(login, now):

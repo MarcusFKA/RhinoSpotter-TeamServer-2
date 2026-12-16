@@ -23,10 +23,14 @@ import time
 import urllib.request
 import zipfile
 
-VERSION = '2.0.52'
+VERSION = '2.0.54'
 
 # Newest release tag of the server's last check (deposits_server._update_check).
 found = None
+# When `found` was last read (time.monotonic()); 0 = never in this process.
+checked = 0.0
+# A page opened sooner than this after the last check does not ask GitHub again.
+CHECK_EVERY_S = 3600
 
 # This fork's own repository: the releases published there are the ones this server installs.
 # TEAMSERVER_RELEASES overrides it (a test, a mirror).
@@ -72,6 +76,26 @@ def latest():
 def newer(tag):
     """Whether `tag` is a release after VERSION."""
     return _numbers(tag) is not None and _numbers(tag) > _numbers(VERSION)
+
+
+def refresh(now=None, every=CHECK_EVERY_S):
+    """Ask GitHub for the newest release when the last answer is older than `every` seconds, and
+    keep it in `found`. Called when an admin page is opened: the thread in deposits_server asks
+    once a day, so a release published while the server runs stayed unseen for up to a day
+    (2.0.54). A failed ask keeps the old answer: a moment without network is no release."""
+    global found, checked
+
+    moment = time.monotonic() if now is None else now
+    if checked and moment - checked < every:
+        return found
+
+    tag = latest()
+    if tag is not None or not checked:
+        found = tag
+
+    checked = moment
+
+    return found
 
 
 def _answers():

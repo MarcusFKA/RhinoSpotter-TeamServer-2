@@ -1,3 +1,17 @@
+## 2.0.54
+
+- **Die Update-Pruefung schaut jetzt auch beim Oeffnen der Admin-Seite nach.** Der Thread in
+  `deposits_server` fragte einmal beim Start und dann erst nach `UPDATE_CHECK_DAYS` (Standard 1
+  Tag) - ein Release, das waehrend des Betriebs veroeffentlicht wurde, blieb bis zu 24 Stunden
+  unsichtbar ("release not checked yet, or no network", obwohl GitHub das Release schon hatte).
+  - Neu `deposits_update.refresh(now=None, every=CHECK_EVERY_S)`: fragt GitHub, wenn die letzte
+    Antwort aelter als eine Stunde ist, und haelt sie in `found`. Ein fehlgeschlagener Aufruf
+    behaelt die alte Antwort - ein Moment ohne Netz ist kein Release.
+  - `_release_line()` in `deposits_admin` ruft `refresh()`; der Thread nutzt dieselbe Funktion und
+    bleibt die Rueckfallebene fuer einen Server, den niemand oeffnet.
+  - Der Text ohne Antwort heisst jetzt "release not checked yet, or no network (retried hourly)".
+- phase1 49/49.
+
 ## 2.0.52
 
 - **Favicon wird wieder angezeigt.** Die Content-Security-Policy auf jeder Antwort sagte

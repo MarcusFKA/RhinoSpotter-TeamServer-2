@@ -84,7 +84,7 @@ def _update_check():
     a newer release is logged as a WARNING."""
     while True:
         try:
-            tag = deposits_update.found = deposits_update.latest()
+            tag = deposits_update.refresh()
 
             if tag and deposits_update.newer(tag):
                 logger.warning(f'update available: {tag} (running {deposits_update.VERSION}); '
@@ -96,6 +96,8 @@ def _update_check():
         except Exception:
             logger.exception('update check failed')
 
+        # The admin page asks again on its own (deposits_update.refresh): this thread is the
+        # fallback for a server nobody opens.
         time.sleep(UPDATE_CHECK_DAYS * 86400)
 
 
