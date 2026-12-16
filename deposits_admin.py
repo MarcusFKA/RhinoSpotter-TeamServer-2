@@ -1785,12 +1785,17 @@ def accounts_page(done: str = '', error: str = ''):
         who = ', '.join(f'{_e(c.name)} <span class="dim">({_plural(spotted.get(c.id, 0), "spot")})'
                         f'</span>' for c in names) or '<span class="dim">no name</span>'
         # A name without an account of its own can be given to this one (an alt of the player),
-        # and a name that is in this account can be given back its own.
-        move = ''.join(
-            f'<form method="post" action="/accounts/{account.id}/link" class="inline">'
-            f'<input type="hidden" name="commander" value="{_e(c.name)}">'
-            f'<button>Take in {_e(c.name)}</button></form>'
-            for c in loose) + ''.join(
+        # and a name that is in this account can be given back its own. The name is chosen from a
+        # list: a button per name on every card said "Take in <name>" on each of them, so the
+        # card it belonged to was not visible.
+        move = ''
+        if loose and not main:
+            options = ''.join(f'<option value="{_e(c.name)}">{_e(c.name)}</option>'
+                              for c in loose)
+            move += (f'<form method="post" action="/accounts/{account.id}/link" class="inline">'
+                     f'<select name="commander" aria-label="Commander name">{options}</select>'
+                     f'<button>Take in this name</button></form>')
+        move += ''.join(
             f'<form method="post" action="/accounts/{account.id}/unlink" class="inline">'
             f'<input type="hidden" name="commander" value="{_e(c.name)}">'
             f'<button>Give {_e(c.name)} its own login</button></form>'
@@ -1985,13 +1990,40 @@ async def delete_account(request: fastapi.Request, account_id: int):
     return _back('/accounts?done=delete')
 
 
+def _link_question(account, commander, owner, spots):
+    """The page that asks before a name that already has a login of its own is moved to another
+    account: with its password that login would keep, but without any name."""
+    here = f'<a href="/accounts">{_e(account.name)}</a>'
+    there = f'<b>{_e(owner.name)}</b>' if owner is not None else 'no account'
+    body = (f'<h2>{_e(commander.name)} has a login of its own</h2>'
+            f'<p>The name <b>{_e(commander.name)}</b> belongs to the login {there}'
+            + (f', with a password' if owner is not None and owner.password_hash else '')
+            + f'. It has {_plural(spots, "spot")}.</p>'
+            f'<p>Taking it into {here} moves the name and its spots. The other login stays, but '
+            f'<b>with no commander name left</b> - whoever uses it cannot log in any more.</p>'
+            f'<form method="post" action="/accounts/{account.id}/link" class="box">'
+            f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
+            f'<input type="hidden" name="commander" value="{_e(commander.name)}">'
+            f'<input type="hidden" name="yes" value="1">'
+            f'<button class="danger">Yes, take it into {_e(account.name)}</button></form>'
+            f'<p><a class="button" href="/accounts">No, leave it as it is</a></p>')
+
+    return _page('Take in a name?', body, '/accounts', admin=True)
+
+
 @app.post('/accounts/{account_id}/link')
 async def link_name(request: fastapi.Request, account_id: int):
-    """Give a commander name to this login (an alt of the player): its spots come along."""
+    """Give a commander name to this login (an alt of the player): its spots come along.
+
+    A name whose account has a password of its own is asked about first (`yes=1`): moving it
+    would leave that login without a name, and it could not log in any more. That is how
+    "Lea McKelly" lost her login on 2026-12-16.
+    """
     if not _is_main():
         return _not_allowed(_admin.get(None))
 
-    name = request.state.form.get('commander', '').strip()
+    form = request.state.form
+    name = _form_get(form, 'commander').strip()
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         account = session.get(deposits_orm.Account, account_id)
         commander = session.scalar(sa.select(deposits_orm.Commander)
@@ -2004,10 +2036,24 @@ async def link_name(request: fastapi.Request, account_id: int):
             return _back('/accounts?error=' + urllib.parse.quote(
                 'The admin login takes no commander name.'))
 
+        owner = (session.get(deposits_orm.Account, commander.account_id)
+                 if commander.account_id is not None else None)
+        owner_name = owner.name if owner is not None else None
+        owner_has_password = bool(owner.password_hash) if owner is not None else False
+        # Its own login, with a password, and not this one: that one would be left behind.
+        alone = bool(owner is not None and owner.id != account.id
+                     and owner.id != deposits_orm.ACCOUNT_SYSTEM[0] and owner_has_password)
+        if alone and _form_get(form, 'yes') != '1':
+            spots = session.scalar(sa.select(sa.func.count(deposits_orm.Deposit.id))
+                                   .where(deposits_orm.Deposit.commander_id == commander.id,
+                                          deposits_orm.Deposit.deleted_time.is_(None)))
+            return _link_question(account, commander, owner, spots)
+
+        was = owner_name
         commander.account_id, commander.is_main = account.id, False
         deposits_util.audit(session, 'account.link', actor=_admin.get(None) or 'main',
                             subject=commander.name, account_id=account.id,
-                            detail={'name': commander.name})
+                            detail={'name': commander.name, 'was': was, 'confirmed': alone})
         session.commit()
 
     _log(f'commander {name!r} given to account {account_id}')

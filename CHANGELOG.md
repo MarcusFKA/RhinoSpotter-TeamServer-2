@@ -1,3 +1,22 @@
+## 2.0.63
+
+- **`Take in <name>` je Karte war irrefuehrend.** Der Knopf stand auf **jeder** Konto-Karte, also
+  viermal mit demselben Text - welches Konto gemeint war, liess sich nicht sehen (bei einem einzigen
+  losen Namen sah es aus wie "Take in Admin" auf jeder Karte). Jetzt steht auf jeder Karte eine
+  **Auswahlliste** der losen Namen mit dem Knopf `Take in this name`, und nur bei Konten, die
+  Namen aufnehmen koennen (nicht beim Admin-Login).
+- **Rueckfrage, bevor ein Name mit eigenem Login umgehaengt wird.** Hat der Name ein eigenes Konto
+  mit Passwort, kommt zuerst eine Seite: welches Login den Namen bisher haelt, wie viele Funde
+  daran haengen, und die Warnung, dass das andere Login danach **ohne Namen** dasteht und sich nicht
+  mehr anmelden kann. Erst `Yes, take it into <Konto>` haengt um (`yes=1`), `No` laesst alles.
+  Genau dieser Fall hat am 2026-12-16 Leas Login gekostet. Ein Name ohne eigenes Login wird
+  weiterhin ohne Rueckfrage aufgenommen.
+- Die Audit-Zeile `account.link` haelt jetzt fest, wo der Name vorher hing (`was`) und ob
+  umgehaengt wurde, obwohl er ein eigenes Login hatte (`confirmed`).
+- **Tests:** Sharing **46/46**, Phase 1 **49/49**, Discord **31/31**, Requests **32/32**; die neuen
+  Wege von Hand gegen eine Kopie der Produktions-DB geprueft (Auswahlliste, Rueckfrage ohne
+  `yes` laesst das Konto unveraendert, mit `yes` haengt um, Name ohne Login ohne Rueckfrage).
+
 ## 2.0.62
 
 - **Die e2e-Suiten koennen die Produktions-Datenbank nicht mehr treffen.** Sie setzen ihre
