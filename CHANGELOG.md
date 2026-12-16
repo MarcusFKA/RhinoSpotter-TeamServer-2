@@ -1,3 +1,16 @@
+## 2.0.50
+
+- **Repo aufgeraeumt.** Raus: `__init__.py` (leer, unbenutzt), `__pycache__/` und
+  `e2e/__pycache__/`, die Test-Ausgaben in `e2e/out/`, das versehentlich eingecheckte
+  `dedupe-20261215-123646.log` (jetzt per `dedupe-*.log` in `.gitignore`) und vier
+  Datenbank-Sicherungen von gestern (`ed_deposits.db.vor-*.bak`, je 240-400 KB).
+  `favicon.ico` bleibt: es wird ausgeliefert, und ohne es waere der eine Link tot.
+- **`docs/MIGRATION.md` auf das zusammengestrichen, was `upgrade` wirklich kann**: die Wege
+  fuer 2.0.x und 1.6.x. Raus sind die Abschnitte fuer das Beispiel vor 8.0.0 und fuer
+  1.0.0 bis 1.5.0 - dafuer nimmt man 1.6.2 aus dem Original-Repo, das steht als Hinweis drin.
+  Die Versionstabelle nennt nur noch 1.6.x und 2.0.x, und der Fehler-Abschnitt spricht nicht
+  mehr von 1.4.0/1.5.0.
+
 ## 2.0.49
 
 - **`docs/BETRIEB.md`: nginx- und IIS-Anleitung ausgebaut.**

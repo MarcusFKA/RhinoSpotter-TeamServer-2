@@ -20,6 +20,8 @@ server.log
 logs/
 # E2E runs: a copy of the plugin db
 e2e/out/
+# A dedupe run's own report, written beside the database.
+dedupe-*.log
 # Local only: plans and Claude permissions.
 plan/
 PERMISSIONS.md
