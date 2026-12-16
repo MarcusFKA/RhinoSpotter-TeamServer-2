@@ -523,10 +523,48 @@ def _html(title, inner, status=200):
         f'</head><body>{inner}</body></html>', status)
 
 
+# What a page needs of the login that opens it. Each link of NAV carries the rule that decides
+# whether it may be shown; the guard of the page itself asks the same rule, so the side bar never
+# offers a way to a page that would answer "Not allowed".
+NEEDS_MAIN = 'main'          # only the main login (ADMIN_PASSWORD, account "--")
+NEEDS_ADMIN = 'admin'        # the main login or a commander with role admin
+NEEDS_COMMANDER = 'commander'  # any account with a live commander name
+NEEDS_ANY = 'any'            # everyone with a session
+
+# href -> rule. NAV_NEEDS holds the admin side bar; NAV_COMMANDER is the commander's own.
+NAV_NEEDS = {'/': NEEDS_MAIN, '/commanders': NEEDS_ADMIN, '/accounts': NEEDS_ADMIN,
+             '/groups': NEEDS_ADMIN, '/deposits': NEEDS_COMMANDER,
+             '/requests': NEEDS_ADMIN, '/invitations': NEEDS_ADMIN, '/#backups': NEEDS_MAIN,
+             '/audit': NEEDS_ADMIN, '/blacklist': NEEDS_ADMIN, '/discord': NEEDS_MAIN,
+             '/me': NEEDS_ANY}
+
+
+def _allowed(need):
+    """Whether the login of this request passes the rule `need` (the guard's own checks)."""
+    who = _admin.get(None)
+    if who is None:
+        return False
+
+    if need == NEEDS_ANY:
+        return True
+    if need == NEEDS_MAIN:
+        return who == ''
+    if need == NEEDS_ADMIN:
+        return _may_admin()
+
+    # NEEDS_COMMANDER: the session has a live commander name (the main login has none).
+    return who != '' and deposits_login.commander_of_by_name(who) is not None
+
+
 def _nav(admin=True):
-    """The side bar's links: everything for the main login, the commander's own pages for a
-    commander (`NAV_COMMANDER`)."""
-    return NAV if admin else NAV_COMMANDER
+    """The side bar's links, filtered by what the login of this request may open: the main
+    login sees everything, a commander with role admin the admin pages, a plain commander only
+    its own pages (`NAV_COMMANDER`)."""
+    if not admin:
+        return NAV_COMMANDER
+
+    return tuple((href, label) for href, label in NAV
+                 if _allowed(NAV_NEEDS.get(href, NEEDS_ADMIN)))
 
 
 def _who_box():
@@ -571,9 +609,13 @@ def _back_to_profile(here):
     return '<a class="up" href="/me">&larr; Back to my profile</a>'
 
 
-def _page(title, body, here='', admin=True, message='', status_code=200):
+def _page(title, body, here='', admin=None, message='', status_code=200):
     """Whole page: side bar with `_nav(admin)` (`here` = the href marked current), `title` as h1,
-    `message` above the body, then `body`."""
+    `message` above the body, then `body`. `admin` None: the side bar decides by the rights of the
+    login that opens the page (a commander without a role gets its own short list)."""
+    if admin is None:
+        admin = _allowed(NEEDS_ADMIN)
+
     links = ''.join(f'<a href="{href}"{" class=on" if href == here else ""}>{label}</a>'
                     for href, label in _nav(admin))
     who = _who_box()
@@ -2438,7 +2480,9 @@ def my_profile(request: fastapi.Request, done: str = '', error: str = ''):
         f'<p class="dim">The old key stops working at once: put the new one into EDMC.</p>'
         f'<button class="primary">Make a new key</button></form></section>'
         f'{_two_step_box(account)}{_discord_box(request, account)}'),
-        '/me', admin=False, message=message or _pending_message())
+        # No `admin=False`: the side bar decides by the rights of this login (a commander with
+        # role admin keeps the admin links, a plain commander gets its own short list).
+        '/me', message=message or _pending_message())
 
 
 def _two_step_box(account):

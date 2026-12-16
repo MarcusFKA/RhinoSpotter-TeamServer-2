@@ -1,3 +1,13 @@
+## 2.0.37
+
+- Die Seitenleiste zeigt nur noch, was die angemeldete Rolle auch oeffnen kann. Jeder Link
+  traegt eine Regel (`NAV_NEEDS`: `NEEDS_MAIN`, `NEEDS_ADMIN`, `NEEDS_COMMANDER`, `NEEDS_ANY`),
+  und `_nav()` fragt dieselben Pruefungen wie der Guard der Seite. Vorher sah ein Admin-Konto
+  den Control room (nur Haupt-Login), die Discord-Seite (nur Haupt-Login) und "Backups"
+  (Haupt-Login) - jeder Klick endete in einer Umleitung oder "Not allowed".
+- `_page(..., admin=None)` entscheidet die Leiste selbst nach den Rechten; die Profilseite
+  uebergibt kein `admin=False` mehr, damit ein Admin-Konto dort die Admin-Links behaelt.
+
 ## 2.0.36
 
 - Das Sitzungs-Cookie (`rs_admin`) wird mit `SameSite=lax` und `Path=/` gesetzt statt `strict`.
