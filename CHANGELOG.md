@@ -1,3 +1,17 @@
+## 2.0.62
+
+- **Die e2e-Suiten koennen die Produktions-Datenbank nicht mehr treffen.** Sie setzen ihre
+  Datenbank per `DEPOSITS_DB` in der Umgebung, `deposits_config` liest sie aber **beim Import**.
+  Lief eine Suite in einem Prozess, in dem `deposits_config` (oder `deposits_orm`) schon geladen
+  war, galten die Werte der Produktions-`.env` - am 2026-12-16 schrieb so ein Lauf 5 Test-Commander,
+  2 Probe-Konten, einen Einladungscode und 18 Sitzungen in `ed_deposits.db`. Jetzt bricht jede der
+  vier Suiten (`phase1_runner.py`, `requests_runner.py`, `discord_runner.py`, `sharing_e2e.py`) in
+  dem Fall mit einer klaren Zeile ab, statt zu laufen. `sharing_e2e.py` laedt `deposits_orm` erst
+  nach dem Start seines Servers, weil es das Modul vorher fuer `own_account()` brauchte.
+- **Tests:** Phase 1 **49/49**, Requests **32/32**, Discord **31/31**, Sharing **46/46**, jede Suite
+  einzeln; die Produktions-DB ist danach Zeile fuer Zeile unveraendert (Konten, Commander, Funde,
+  Sitzungen, Audit).
+
 ## 2.0.61
 
 - **"Spotted by" sucht jetzt nach einem Teil des Namens, unabhaengig von Gross und Klein.** Der

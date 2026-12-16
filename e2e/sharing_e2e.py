@@ -29,11 +29,23 @@ OUT = HERE / 'out' / 'sharing'
 ADMIN_PASSWORD = 'e2e-admin-password'
 PYTHON = str(ROOT / '.venv' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python'))
 
+
+def own_db():
+    """Die Datenbank dieser Suite, oder Abbruch. `deposits_config` liest DEPOSITS_ENV beim Import:
+    ist es hier schon geladen, haelt es die Werte der Produktions-.env (9001, ADMIN_PASSWORD), und
+    die Suite schriebe in die echte DB - genau das ist am 2026-12-16 passiert."""
+    if 'deposits_orm' in sys.modules:
+        raise SystemExit('e2e: deposits_orm was imported before the test env was set '
+                         '(another suite in this process?): run this file on its own, '
+                         'python e2e/sharing_e2e.py')
+    return OUT / 'sharing.db'
+
 results = []
 
 sys.path.insert(0, str(ROOT))
 import sqlalchemy                                                    # noqa: E402
-import deposits_orm                                                  # noqa: E402
+# deposits_orm kommt spaeter: es liest DEPOSITS_DB beim Import, und die steht erst fest, wenn
+# der Server dieser Suite seine Datenbank gewaehlt hat (own_db()).
 
 
 def check(number, ok, text):
@@ -139,7 +151,7 @@ class Server:
         if self.external:
             return
         OUT.mkdir(parents=True, exist_ok=True)
-        self.db = OUT / 'sharing.db'
+        self.db = own_db()
         if fresh:
             for suffix in ('', '-wal', '-shm'):
                 pathlib.Path(str(self.db) + suffix).unlink(missing_ok=True)
@@ -208,6 +220,14 @@ def entry(commander, body, material, latitude):
 def main():
     server = Server()
     server.start()
+
+    # Erst jetzt deposits_orm laden: es liest DEPOSITS_DB beim Import, und die steht seit
+    # server.start() fest (own_db()). Ohne das zeigte die Engine des Testprozesses auf die
+    # Produktions-DB, und die Suite schriebe ihre Commander dorthin.
+    global deposits_orm
+    os.environ['DEPOSITS_DB'] = str(server.db)
+    import deposits_orm
+
     env = getattr(server, 'env', None)
     try:
         # --- commanders and a group

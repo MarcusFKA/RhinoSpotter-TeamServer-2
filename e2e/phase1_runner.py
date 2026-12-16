@@ -18,6 +18,18 @@ ROOT = HERE.parent
 OUT = HERE / 'out' / 'phasetest'
 OUT.mkdir(parents=True, exist_ok=True)
 
+
+def own_db():
+    """Die Datenbank dieser Suite, oder Abbruch. `deposits_config` liest DEPOSITS_ENV beim Import:
+    ist es hier schon geladen, haelt es die Werte der Produktions-.env (9001, ADMIN_PASSWORD), und
+    die Suite schriebe in die echte DB - genau das ist am 2026-12-16 passiert."""
+    if 'deposits_config' in sys.modules:
+        raise SystemExit('e2e: deposits_config was imported before the test env was set '
+                         '(another suite in this process?): run this file on its own, '
+                         'python e2e/phase1_runner.py')
+    return OUT / 'p.db'
+
+
 env_file = OUT / 'test.env'
 env_file.write_text('ADMIN_PASSWORD=ein sehr langes Passwort\n'
                     'ADMIN_PORT=9181\n'
@@ -25,11 +37,12 @@ env_file.write_text('ADMIN_PASSWORD=ein sehr langes Passwort\n'
                     'REGISTRATION_MODE=invite\n'
                     'PORT=9180\n', encoding='utf-8')
 
-if (OUT / 'p.db').exists():
-    (OUT / 'p.db').unlink()
+_db = own_db()
+for _suffix in ('', '-wal', '-shm'):
+    pathlib.Path(str(_db) + _suffix).unlink(missing_ok=True)
 
 os.environ['DEPOSITS_ENV'] = str(env_file)
-os.environ['DEPOSITS_DB'] = str(OUT / 'p.db')
+os.environ['DEPOSITS_DB'] = str(_db)
 os.environ['PW'] = 'ein sehr langes Passwort'
 os.environ['REGISTRATION_MODE'] = 'invite'
 

@@ -24,6 +24,17 @@ OUT.mkdir(parents=True, exist_ok=True)
 PASSWORD = 'ein sehr langes Passwort'
 
 
+def own_db():
+    """Die Datenbank dieser Suite, oder Abbruch. `deposits_config` liest DEPOSITS_ENV beim Import:
+    ist es hier schon geladen, haelt es die Werte der Produktions-.env (9001, ADMIN_PASSWORD), und
+    die Suite schriebe in die echte DB - genau das ist am 2026-12-16 passiert."""
+    if 'deposits_config' in sys.modules:
+        raise SystemExit('e2e: deposits_config was imported before the test env was set '
+                         '(another suite in this process?): run this file on its own, '
+                         'python e2e/requests_runner.py')
+    return OUT / 'requests.db'
+
+
 def free_port():
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
@@ -44,11 +55,12 @@ env_file.write_text(f'ADMIN_PASSWORD={PASSWORD}\n'
                     f'REGISTRATION_MODE=off\n'
                     f'PORT={port}\n', encoding='utf-8')
 
-if (OUT / 'requests.db').exists():
-    (OUT / 'requests.db').unlink()
+_db = own_db()
+for _suffix in ('', '-wal', '-shm'):
+    pathlib.Path(str(_db) + _suffix).unlink(missing_ok=True)
 
 os.environ['DEPOSITS_ENV'] = str(env_file)
-os.environ['DEPOSITS_DB'] = str(OUT / 'requests.db')
+os.environ['DEPOSITS_DB'] = str(_db)
 
 sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)

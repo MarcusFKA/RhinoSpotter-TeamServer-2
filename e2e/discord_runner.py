@@ -21,6 +21,18 @@ OUT = HERE / 'out' / 'discordtest'
 OUT.mkdir(parents=True, exist_ok=True)
 
 FAKE_PORT = 9192
+
+
+def own_db():
+    """Die Datenbank dieser Suite, oder Abbruch. `deposits_config` liest DEPOSITS_ENV beim Import:
+    ist es hier schon geladen, haelt es die Werte der Produktions-.env (9001, ADMIN_PASSWORD), und
+    die Suite schriebe in die echte DB - genau das ist am 2026-12-16 passiert."""
+    if 'deposits_config' in sys.modules:
+        raise SystemExit('e2e: deposits_config was imported before the test env was set '
+                         '(another suite in this process?): run this file on its own, '
+                         'python e2e/discord_runner.py')
+    return OUT / 'd.db'
+
 env_file = OUT / 'test.env'
 env_file.write_text('ADMIN_PASSWORD=ein sehr langes Passwort\n'
                     'ADMIN_PORT=9191\n'
@@ -28,8 +40,9 @@ env_file.write_text('ADMIN_PASSWORD=ein sehr langes Passwort\n'
                     'REGISTRATION_MODE=invite\n'
                     'PORT=9190\n', encoding='utf-8')
 
-if (OUT / 'd.db').exists():
-    (OUT / 'd.db').unlink()
+_db = own_db()
+for _suffix in ('', '-wal', '-shm'):
+    pathlib.Path(str(_db) + _suffix).unlink(missing_ok=True)
 
 os.environ['DEPOSITS_ENV'] = str(env_file)
 # The admin port and the password go in the environment too, not only in the file: an earlier
@@ -39,7 +52,7 @@ os.environ['ADMIN_PORT'] = '9191'
 os.environ['ADMIN_HOST'] = '127.0.0.1'
 os.environ['ADMIN_PASSWORD'] = 'ein sehr langes Passwort'
 os.environ['REGISTRATION_MODE'] = 'invite'
-os.environ['DEPOSITS_DB'] = str(OUT / 'd.db')
+os.environ['DEPOSITS_DB'] = str(_db)
 os.environ['PW'] = 'ein sehr langes Passwort'
 # 'invite': the suite registers one account the normal way (invitation code + approval), the
 # way a member had it before Discord. A closed server would refuse that code.
