@@ -1,3 +1,10 @@
+## 2.0.41
+
+- Seite `/service`, Windows: die Schritte nennen jetzt auch, wie `nssm` **systemweit** aufrufbar
+  wird (`setx /M PATH "%PATH%;C:\\Program Files\\nssm-2.24\\win64"` in einer neuen
+  Administrator-Eingabeaufforderung), damit kein `cd` in den nssm-Ordner mehr noetig ist.
+  Pruefen mit `nssm status rhinospotter` statt `sc query`.
+
 ## 2.0.40
 
 - Seite `/service` auf **Windows** verstaendlich: Windows startet einen Dienst, indem es eine

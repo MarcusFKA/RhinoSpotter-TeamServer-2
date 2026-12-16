@@ -1076,15 +1076,20 @@ def _service_unit():
                 f'# a batch file like run_server.bat cannot be one. nssm is the small helper that\n'
                 f'# does it (free, no installer, one .exe).\n'
                 f'#\n'
-                f'# 1. Download nssm from https://nssm.cc/download and unpack it.\n'
-                f'# 2. In an admin command prompt, in the nssm folder (win64):\n'
+                f'# 1. Download nssm from https://nssm.cc/download and unpack it, e.g. to\n'
+                f'#    C:\\Program Files\\nssm-2.24.\n'
+                f'# 2. Put that win64 folder on the PATH, in an admin command prompt:\n'
+                f'setx /M PATH "%PATH%;C:\\Program Files\\nssm-2.24\\win64"\n'
+                f'#    (setx reads %PATH% of that window: open a NEW admin window first, so it holds\n'
+                f'#    the system PATH and not your own. A new window is needed after it anyway.)\n'
+                f'# 3. Then, from any folder:\n'
                 f'nssm install rhinospotter "{folder}\\run_server.bat"\n'
                 f'nssm set rhinospotter AppDirectory "{folder}"\n'
                 f'nssm set rhinospotter Start SERVICE_AUTO_START\n'
                 f'nssm set rhinospotter AppStopMethodConsole 30000\n'
                 f'nssm start rhinospotter\n'
                 f'#\n'
-                f'# Check: sc query rhinospotter   |   Remove: nssm remove rhinospotter confirm\n')
+                f'# Check: nssm status rhinospotter   |   Remove: nssm remove rhinospotter confirm\n')
     try:
         import pwd
 
