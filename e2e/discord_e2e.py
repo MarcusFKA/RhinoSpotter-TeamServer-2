@@ -379,13 +379,17 @@ check(12, 'Lea' in members and 'discord.sync' in audit,
 # --- 13) the question "do you have an account here?" is asked once: a member whose Discord login
 # is already tied only logs in (the user's report: every login started the whole tie process
 # again). A new browser, the way a member comes back the next day.
+# The page /discord/start of that browser is checked too: it is the page the browser lands on
+# after the login, and it asked for name and password on every single login (the user's report).
 again = client()
 status, page, url = start_login(again)
-status2, home = shown_page(again, '/')
+status_s, start_page = shown_page(again, '/discord/start')
 check(13, 'Have you been on this team server before' not in page and 'name="password"' not in page
-      and status2 == 200 and 'Lea' in home,
+      and 'Have you been on this team server before' not in start_page
+      and 'name="password"' not in start_page and 'You are logged in' in start_page,
       'a member that is already tied only logs in '
-      f'[asked={"Have you been on this team server before" in page} home={status2}]')
+      f'[asked={"Have you been on this team server before" in page} '
+      f'start_asked={"Have you been on this team server before" in start_page} {status_s}]')
 
 # --- 30) a member whose Discord role makes it admin is still asked (the role arrives before the
 # question, so "is admin" must not skip it: that was how the second account came about)

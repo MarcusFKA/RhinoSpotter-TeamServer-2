@@ -424,8 +424,11 @@ async def guard(request, call_next):
     links = ('/key/', '/migrate/')
     # /join: registration without a session (it makes an account that waits for approval).
     # /discord/login and its callback: a visitor without a session comes in that way.
+    # /discord/start: the page right after a Discord login. The browser that comes back has the
+    # session and the pending cookie, but a member who opens it without one used to be sent to
+    # /login - and that is the page with the name and password fields.
     is_open = (path in ('/login', '/login/code', '/join', '/favicon.svg', '/favicon.ico',
-                        '/discord/login', '/discord/callback')
+                        '/discord/login', '/discord/callback', '/discord/start')
                or path.startswith(links))
     who = None
 

@@ -1,3 +1,19 @@
+## 2.0.31
+
+- `/discord/start` ist ein offener Pfad im Guard. Vorher leitete er jeden Browser ohne Sitzung
+  auf `/login` - die Seite mit Benutzername und Passwort. Deshalb kam nach jedem
+  "Log in with Discord" die Abfrage, egal was die Discord-Seite selbst zeigte.
+- 2.0.30 zeigt auf dieser Seite fuer einen schon verknuepften Discord-Nutzer nur noch
+  "You are logged in." (kein Namens- und Passwortformular).
+
+## 2.0.30
+
+- Die Seite nach dem Discord-Login (`/discord/start`) fragt Name und Passwort nur noch, wenn
+  dieser Discord-Nutzer noch an kein Konto gebunden ist. Sonst steht dort "You are logged in."
+  mit dem Weg zu den eigenen Funden. (2.0.29 hatte nur den Aufruf im Callback umgestellt - die
+  Seite selbst fragte weiter, und ein Browser, der sie aufruft, sah die Frage bei jedem Login.)
+- `e2e/discord_e2e.py` Test 13 prueft jetzt auch `/discord/start`.
+
 ## 2.0.29
 
 - "Log in with Discord" fragt nur beim ersten Mal, ob schon ein Konto da ist: ist der

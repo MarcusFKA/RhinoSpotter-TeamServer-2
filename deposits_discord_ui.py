@@ -915,7 +915,7 @@ def discord_callback(request: fastapi.Request, code: str = '', state: str = '',
                       f'tied_before={already_tied}')
 
     if welcome:
-        response = _welcome(account.name, done, '', request)
+        response = _welcome(account.name, done, '', request, asked=not already_tied)
     else:
         response = admin._back(next)
     # deposits_login.COOKIE, not deposits_auth.SESSION_COOKIE: the guard reads the session from
@@ -1237,16 +1237,27 @@ def discord_start(request: fastapi.Request, error: str = ''):
         done = deposits_discord.apply_roles(session, account, roles)
         session.commit()
 
-    return _welcome(name, done, error)
+    return _welcome(name, done, error, asked=not account.discord_id)
 
 
-
-def _welcome(name, done, error='', request=None):
+def _welcome(name, done, error='', request=None, asked=True):
     """The page after a Discord login: is there an account of its own to tie it to? `request`
     picks the side bar (the role of the account that came in), None the admin one."""
     problem = f'<p class="bad">{admin._e(error)}</p>' if error else ''
     taken = (f'<p class="dim">You are <b>{admin._e(name)}</b> here now.</p>')
     extra = ''
+    if not asked:
+        # This Discord login is already tied to its account: nothing to ask, just say it is in.
+        return _page('Welcome', f"""
+{problem}{taken}
+<div class="panel" style="max-width:560px;padding:16px">
+<p><b>You are logged in.</b></p>
+<p class="dim">Your Discord login is tied to this account already - nothing to set up. Go on to
+your deposits.</p>
+<p><a class="button primary" href="/deposits">Go to my deposits</a></p>
+</div>
+<p class="dim">Your name and password keep working too.</p>
+""", '/discord', request)
     if done:
         extra = (f'<p class="good">From your Discord roles: {admin._e(", ".join(done.get("groups", [])
                  + done.get("roles", [])))}.</p>')
