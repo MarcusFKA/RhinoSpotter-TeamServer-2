@@ -322,16 +322,21 @@ def key_link(session, token, now):
 
 
 def delete_commander(session, commander, now):
-    """Admin delete: key replaced by one never shown, tokens and admin login removed, inactive,
-    hidden.
+    """Admin delete: key replaced by one never shown, sessions and upload tokens removed,
+    inactive, hidden.
     The row stays: its deposits keep `spotted_by` / `depleted_by`."""
     new_key(session, commander)
     commander.active = False
     commander.deleted_time = now
 
-    AdminLogin = deposits_orm.AdminLogin
-    statement = sa.delete(AdminLogin).where(AdminLogin.commander_id == commander.id)
-    session.execute(statement)
+    # The logins that ran as this name end here, and the plugin's short-lived upload tokens go
+    # with it. There is no AdminLogin table in this fork (the login belongs to the account), so
+    # this used to raise AttributeError - the delete answered 500 and the name stayed usable
+    # (e2e/requests check 23).
+    session.execute(sa.delete(deposits_orm.Session)
+                    .where(deposits_orm.Session.commander_id == commander.id))
+    session.execute(sa.delete(deposits_orm.UploadToken)
+                    .where(deposits_orm.UploadToken.commander_id == commander.id))
 
 
 def authenticate(session, key, now):

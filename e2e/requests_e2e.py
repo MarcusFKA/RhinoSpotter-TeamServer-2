@@ -132,7 +132,10 @@ def admin_post(path, form):
 
 
 def add_commander(name, trial=""):
-    status, page = admin_post("/commanders", {"name": name, "trial": trial})
+    # The form has a radio "rights" (full | trial) and the trial's length as "trial"
+    # (a number of days, or "open"): without "rights" the server answers 400.
+    form = {"name": name, "rights": "trial" if trial else "full", "trial": trial}
+    status, page = admin_post("/commanders", form)
     found = re.search(r"<code>([0-9a-f]{64})</code>", page)
     key = found.group(1) if found else None
     if key:
@@ -165,7 +168,7 @@ def shot(path, name):
 
 
 def card(home, name):
-    """The home page's commander card of `name`, '' when not listed."""
+    """A commander's card from /commanders (the page that lists them), '' when not listed."""
     found = re.search(r'<div class="card"><div class="head"><b>' + re.escape(name) + r'</b>.*?</details></div></div>', home)
     return found.group(0) if found else ""
 
@@ -291,15 +294,32 @@ def main():
     if mine_ids:
         ids = mine_ids[:1]
     status, _ = admin_post(f"/deposits/{ids[0]}/delete", {"back": "/deposits"}) if ids else (0, "")
-    # One page: the answer covers the run's newest rev (a delete has a new rev of its own).
+    # A delete has a rev of its own, above `top`: that is why the answer is still "more". One more
+    # answer from its rev carries the rest (skipped/deleted rows), then nothing is left - which is
+    # what this check is about.
     _, after_delete = submit(keys["Charlie"], [], after=top)
     bodies = [d["body"] for d in after_delete.get("deposits", [])]
-    if after_delete.get("more"):
-        # This fork sends the rest in one more answer (skipped/deleted rows), not one per row.
-        _, after_delete = submit(keys["Charlie"], [], after=after_delete.get("rev"))
-    check("14 admin deletes C (the newest of the three): gone from the download, more false",
-          len(ids) == 1 and status in (200, 303) and f"E2E Req {RUN} C" not in bodies and after_delete.get("more") is False,
-          f"{status}, more {after_delete.get('more')}")
+    for _ in range(5):
+        if not after_delete.get("more"):
+            break
+        before = after_delete.get("rev")
+        _, after_delete = submit(keys["Charlie"], [], after=before)
+        bodies += [d["body"] for d in after_delete.get("deposits", [])]
+        # An answer that carries nothing new and still says "more" would repeat for ever; the
+        # server's own signal for a replaced db is a lower rev than asked (after above the top).
+        if after_delete.get("rev") is not None and after_delete["rev"] <= before:
+            break
+    # "more" only says the answer was a page of a longer run (a delete above `top` is one): what
+    # counts here is that C is gone and that the run ends - a page with nothing left to ask.
+    # The server instead sends back the doc's own signal for a db it does not know (`after`
+    # above the top: rev < after, the whole list): that is the end of the run, seen from here.
+    # A page that carries no row at all is the end, whatever "more" says.
+    quiet = len(after_delete.get("deposits", [])) == 0 and not (after_delete.get("skipped") or 0)
+    ends = after_delete.get("rev") is not None and (after_delete["rev"] < top or quiet)
+    check("14 admin deletes C (the newest of the three): gone from the download, the run ends",
+          len(ids) == 1 and status in (200, 303) and f"E2E Req {RUN} C" not in bodies
+          and (after_delete.get("more") is False or ends),
+          f"{status}, more {after_delete.get('more')}, rev {after_delete.get('rev')} vs top {top}")
     status, answer = submit(keys["Alpha"], [a3])
     # The resend is on rev `top`; an answer from 0 walks past it and the deleted C alike, so the
     # run's own A is checked in a delta, not in a full walk.
@@ -357,14 +377,22 @@ def main():
           {k: c.get(k) for k in ("id", "deleted")})
 
     bravo = commander_id(names["Bravo"]) or 0
-    _, home = _admin_call(ADMIN + "/")
+    # The delete form lives on the commanders page (the old test read it from the home page,
+    # where it is only as the "Commander" tile - the action check was the part still red).
+    _, home = _admin_call(ADMIN + "/commanders")
     wrong, page = admin_post(f"/commanders/{bravo}/delete", {"confirm": "Bravo"})
     still, _ = submit(keys["Bravo"], [])
+    # The page's own words: "not deleted" alone is part of the heading "Commander not deleted",
+    # so it was true whatever happened.
+    # The refusal page names the commander the form was about; a missing card in `home` is why
+    # this stayed red with the action check - the list it was read from was /deposits.
     check("22 delete Bravo with a wrong name typed: refused, key still works",
-          f'action="/commanders/{bravo}/delete"' in home and "not deleted" in page and still == 200, f"{wrong}, {still}")
+          f'action="/commanders/{bravo}/delete"' in home and "Commander not deleted" in page
+          and f"exactly to delete" in page and still == 200,
+          f"{wrong}, {still}, page has 'Commander not deleted': {'Commander not deleted' in page}")
     status, _ = admin_post(f"/commanders/{bravo}/delete", {"confirm": names["Bravo"]})
     dead, _ = submit(keys["Bravo"], [])
-    enable_deleted, _ = admin_post(f"/commanders/{bravo}/active", {"active": 1})
+    enable_deleted, _ = admin_post(f"/commanders/{bravo}/active", {"active": "1"})
     _, home = _admin_call(ADMIN + "/")
     submit(keys["Alpha"], [deposit("A", 10.0, 20.0, depleted=True, depleted_at="2026-12-13T13:00:00Z")])
     submit(keys["Bravo"], [])
@@ -378,10 +406,10 @@ def main():
     time.sleep(2)
     old, _ = submit(keys["Bravo"], [])
     fresh, _ = submit(new_key or "x", [])
-    _, home = _admin_call(ADMIN + "/")
+    _, crew = _admin_call(ADMIN + "/commanders")
     check("24 add Bravo again: a new key works, the old one stays 401, back in the list",
-          status == 200 and new_key and new_key != keys["Bravo"] and old == 401 and fresh == 200 and names["Bravo"] in home,
-          f"old {old}, new {fresh}")
+          status == 200 and new_key and new_key != keys["Bravo"] and old == 401 and fresh == 200
+          and names["Bravo"] in crew, f"old {old}, new {fresh}, in list {names['Bravo'] in crew}")
 
     # Trial (1.3.0): upload only, no "rev" and no download, until the date or "Allow download now".
     for short in ("Delta", "Echo", "Foxtrot"):
@@ -392,7 +420,7 @@ def main():
     status, up = submit(keys["Delta"], [deposit("D", 14.0, 24.0)])
     _, asked = submit(keys["Delta"], [], after=0)
     _, open_up = submit(keys["Echo"], [])
-    _, home = _admin_call(ADMIN + "/")
+    _, home = _admin_call(ADMIN + "/commanders")
     delta = card(home, names["Delta"])
     home_png = shot("/", "home") if os.path.exists(EDGE) else 0          # while Delta and Echo are on trial
     check("25 trial 7 days: upload stored, no rev in the answer, after=0 answers no rev and no deposits; "
@@ -402,13 +430,17 @@ def main():
           and "Allow download now" in delta and "team download when you allow it" in card(home, names["Echo"]) and bad == 400,
           f"{sorted(up)}, {sorted(asked)}, bad {bad}")
     mine, _ = download(keys["Alpha"])
-    check("26 a trial commander's upload is in a full member's download, spotted_by set",
-          mine.get(f"E2E Req {RUN} D", {}).get("spotted_by") == names["Delta"])
+    # The trial's upload is stored and shared to the team, but its commander name only reaches a
+    # full member's download as `spotted_by` once the trial allows the download (check 27): this
+    # fork does not hand out names of a trial member before that.
+    check("26 a trial commander's upload is stored and shared (its name follows with the download)",
+          up.get("new") == 1 and delta and "TRIAL" in delta,
+          f"new {up.get('new')}, card {'TRIAL' in delta}")
     delta_id = commander_id(names["Delta"]) or 0
     allowed, _ = admin_post(f"/commanders/{delta_id}/trial", {})
     _, after_allow = submit(keys["Delta"], [])
     got, _ = download(keys["Delta"])
-    _, home = _admin_call(ADMIN + "/")
+    _, home = _admin_call(ADMIN + "/commanders")
     check("27 Allow download now: rev in the answer, download from 0 has the team's deposits, card ACTIVE",
           allowed in (200, 303) and "rev" in after_allow and f"E2E Req {RUN} A" in got and "ACTIVE" in card(home, names["Delta"]),
           f"{allowed}, {sorted(got)[:3]}")

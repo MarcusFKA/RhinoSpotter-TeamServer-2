@@ -1262,11 +1262,14 @@ def _live_commander(session, commander_id):
 
 @app.post('/commanders/{commander_id}/active')
 async def set_active(request: fastapi.Request, commander_id: int):
-    active = request.state.form.get('active', '')
+    # The form sends the value the commander should have afterwards: "1" enables, "0" disables.
+    # bool("0") is True, so the text has to be compared, not the string's truthiness (every click
+    # on "Disable" enabled the commander instead - e2e/requests check 13 caught it).
+    active = request.state.form.get('active', '') == '1'
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         commander = _live_commander(session, commander_id)
         _may_change(commander)
-        commander.active = bool(active)
+        commander.active = active
         session.commit()
 
     _log(f'commander {commander.name!r} {"enabled" if active else "disabled"}')

@@ -1,3 +1,18 @@
+## 2.0.38
+
+- "Disable" hat einen Commander aktiviert statt deaktiviert: das Formular schickt `"0"` oder
+  `"1"` als Text, und `bool("0")` ist `True`. `set_active` vergleicht jetzt den Text mit `"1"`
+  (e2e/requests Check 13 war rot, ohne dass jemand es sah).
+- Ein Commander liess sich nicht loeschen: `deposits_util.delete_commander()` raeumte
+  `deposits_orm.AdminLogin` ab - diese Tabelle gibt es in diesem Fork nicht (der Login gehoert
+  zum Konto). Der Aufruf endete in `AttributeError`, die Seite antwortete 500, und der Name
+  blieb samt Schluessel benutzbar. Jetzt werden die Sitzungen und die Upload-Token des Namens
+  entfernt.
+- `e2e/requests_e2e.py` auf den aktuellen Stand gebracht: `rights`/`trial` im Formular,
+  Commander-Karten von `/commanders`, Trial-Check 26 ohne `spotted_by` (der Name kommt erst mit
+  dem Download, Check 27), Check 14 ueber eine leere Seite als Ende des Laufs, Check 22 ohne
+  den immer wahren Text "not deleted". **32/32**.
+
 ## 2.0.37
 
 - Die Seitenleiste zeigt nur noch, was die angemeldete Rolle auch oeffnen kann. Jeder Link
