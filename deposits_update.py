@@ -23,7 +23,7 @@ import time
 import urllib.request
 import zipfile
 
-VERSION = '2.0.57'
+VERSION = '2.0.58'
 
 # Newest release tag of the server's last check (deposits_server._update_check).
 found = None
@@ -319,7 +319,13 @@ def _start():
     the output before deposits_log.start() and a crash go to server.log. Windows: no window at
     all (CREATE_NO_WINDOW), so nothing is left behind when update.bat is done; server.log stays
     empty. DETACHED_PROCESS gave the server an invisible console and its conhost.exe stayed
-    (2.0.56)."""
+    (2.0.56). A service is started by nssm, never here: a second process would take the ports
+    from it and nssm would restart the service forever (Errno 10048, 2.0.58)."""
+    service = _service()
+    if service:
+        print(f'The server runs as the service "{service[0]}"; not starting a second one.')
+        return
+
     log = open(os.path.join(HERE, 'server.log'), 'ab')
 
     if os.name == 'nt':
@@ -433,7 +439,9 @@ def main(argv):
                   f'nssm stop {name}')
             return 1
 
-        code = _install(tag, archive, 'stopped')
+        # service=name: _install must not start a second server of its own, nssm starts it
+        # (2.0.58 - without this the service fought the copy for ports 9000/9001).
+        code = _install(tag, archive, 'stopped', service=name)
         code2, out = _service_restart(name)
         if code2 != 0:
             print(f'Files copied, but the service did not start ({code2}): {out.strip()}\n'

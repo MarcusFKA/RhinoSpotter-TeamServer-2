@@ -1,3 +1,20 @@
+## 2.0.58
+
+- **`update.bat` startet keinen zweiten Server mehr neben dem Dienst.** Der Dienst-Zweig rief
+  `_install(tag, archive, 'stopped')` **ohne** `service=`, also blieb der Parameter `None` - und
+  `_install` griff am Ende zu `_start()`, weil "gestoppt und kein Dienst" fuer es zutraf. Ergebnis:
+  der Dienst war gestoppt, `_start()` setzte einen zweiten Server in die Benutzersitzung, dann
+  startete nssm den Dienst wieder - und der fand die Ports 9000/9001 belegt. nssm startete ihn
+  immer wieder: `[Errno 10048] error while attempting to bind on address ('127.0.0.1', 9000)`
+  alle 1,7 Sekunden, 28 Mal in einer Minute. Der Fehler war schon immer da; 2.0.55 hat ihn nur
+  sichtbar gemacht, weil `apply` vorher bei "Up to date" abbrach, bevor `_install` erreicht wurde.
+  - Die Aufrufstelle gibt jetzt `service=name` mit.
+  - `_start()` selbst prueft zusaetzlich `_service()` und tut nichts, wenn ein Dienst den Ordner
+    faehrt: "The server runs as the service ...; not starting a second one." Damit kann der Fehler
+    auch dann nicht zurueckkommen, wenn `_install` kuenftig anders aufgerufen wird.
+  - Geprueft: `_start()` bei laufendem Dienst gibt die Zeile aus, startet nichts, Port bleibt frei.
+- phase1 49/49.
+
 ## 2.0.57
 
 - **"backup: ... not removed: [WinError 2]" beim Start ist weg.** Beim Neustart laeuft
