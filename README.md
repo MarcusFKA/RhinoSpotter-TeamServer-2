@@ -11,6 +11,35 @@ FastAPI, Uvicorn, SQLAlchemy.
 **Running it for real** (a VPS or a machine that stays on): [docs/BETRIEB.md](docs/BETRIEB.md) -
 install, systemd / nssm, Caddy for https, backups, updates, what to do when it does not come up.
 
+## What it does
+
+This is the **fork** of [Fumlop/EDRhinoSpotterTeamServer](https://github.com/Fumlop/EDRhinoSpotterTeamServer):
+the same upload protocol for the RhinoSpotter plugin, with logins, sharing and an admin UI of its own.
+
+- **Every find starts private.** A new deposit is visible to its spotter only, until they share it -
+  with the whole team, with groups, or with single commanders. Every change is in the audit log.
+- **Accounts instead of loose keys.** One login per player, with a main name and alts under it:
+  every name of the account sees the account's finds. Admins hand out random passwords, and a
+  forced change on first login.
+- **Two-step login** (TOTP, RFC 6238) with recovery codes, optional per account; Argon2id password
+  hashes; a limit of 10 wrong passwords per address in 10 minutes.
+- **Joining with an invitation code**, or by asking - the admin approves on *Requests*. Self
+  registration through Discord is possible too.
+- **Discord, all of it optional:** log in with Discord (member of your server and one of the
+  allowed roles), Discord roles that put a member into a group or give a server role, webhooks per
+  group or for the whole team (new find, depleted, new member), and a daily summary into a channel.
+  See [docs/DISCORD.md](docs/DISCORD.md).
+- **Groups** with members, owners and their own webhooks; **deposits** with search, medals, Depleted
+  and Mined again, blacklist; **requests**, **invitations**, **accounts**, **audit log** and
+  **backups** as pages of their own.
+- **An admin UI** on its own port (`127.0.0.1:9001`), meant to be put behind an https proxy so
+  admins work from their own machines.
+- **Update check** in the Control room, and an `update.sh` / `update.bat` that installs a release;
+  a Windows service via nssm (see [docs/BETRIEB.md](docs/BETRIEB.md)).
+
+The plugin side is unchanged: each commander enters the server URL and their key in
+EDMC > File > Settings > RhinoSpotter.
+
 ## Quick start
 
 1. **Install.** Run `./install.sh` (Linux / Raspberry Pi) or `install.bat` (Windows).

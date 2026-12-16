@@ -9,6 +9,9 @@ Written for the browser version of Discord (the phone app names things different
 20 minutes. You need to be the **owner** of the Discord server, or at least to have *Manage
 Server* there.
 
+The pictures show a scratch server with made-up values: the IDs and the two secrets in them are
+examples, not a working configuration.
+
 ---
 
 ## 0. What you end up with
@@ -84,6 +87,8 @@ presence.
 
 ## 6. Fill in the `/discord` page
 
+![The Discord page with all settings filled in: client ID, guild, allowed roles, redirect URL, bot token, a role line and two webhooks](discord-settings.png)
+
 1. Open `http://127.0.0.1:9001` and log in as `--` (the admin login, `ADMIN_PASSWORD` in `.env`).
 2. Open **Discord** (only the main admin sees the page).
 3. Enter: **client ID**, **client secret**, **redirect URL** (`http://127.0.0.1:9001/discord/callback`
@@ -98,6 +103,8 @@ presence.
 5. The **Log in with Discord** button appears on `/login` as soon as client ID, client secret,
    guild ID and at least one role ID are stored. Nothing else has to be switched on; password login
    keeps working beside it, so an account may have both.
+
+   ![The login page with the "Log in with Discord" button under the password form](discord-login.png)
 
 **Running behind a domain or a proxy?** Put the address you actually open in the browser into
 **redirect URL** - it has to be one of the lines from step 3, unchanged.
@@ -158,6 +165,15 @@ the server was off is not made up later.
    admin's approval.
 4. Later logins are one click. Consent can be withdrawn any time in Discord under **User Settings →
    Authorized Apps**; the server notices at the next login.
+
+A commander ties a Discord login to an existing account itself, on **My profile → Discord login**
+(`/me/discord`). Password and name keep working beside it:
+
+![The profile page's Discord login: no Discord login tied to this account yet, and the button to tie one](discord-profile.png)
+
+After the tie, the same page shows the Discord user and the way to take it off again:
+
+![The same page with a Discord login tied: the Discord user ID and "Take the Discord login off"](discord-linked.png)
 
 ## 11. If something does not work
 
