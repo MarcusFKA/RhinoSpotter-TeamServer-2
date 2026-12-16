@@ -1,3 +1,15 @@
+## 2.0.56
+
+- **`update.bat` laesst kein Konsolenfenster mehr zurueck.** `_start()` startete den Server mit
+  `DETACHED_PROCESS` und dem Kommentar "opens a console of its own" - tatsaechlich bekam der
+  Prozess eine **unsichtbare** Konsole, und deren `conhost.exe` blieb nach dem Ende stehen. Das
+  war das Fenster, das sich nicht schloss.
+  - Jetzt `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`: gar keine Konsole, also auch kein Rest.
+  - Der Kommentar an der Funktion sagt jetzt, was der Code tut.
+  - Gilt nur fuer den Weg ohne Dienst. Laeuft der Server als Windows-Dienst (nssm), startet
+    `_service_restart()` ihn, und `_start()` wird gar nicht erreicht.
+- phase1 49/49.
+
 ## 2.0.55
 
 - **`update.bat` erreicht den Dienst jetzt auch, wenn die Dateien schon aktuell sind.** Stand in

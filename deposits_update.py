@@ -23,7 +23,7 @@ import time
 import urllib.request
 import zipfile
 
-VERSION = '2.0.55'
+VERSION = '2.0.56'
 
 # Newest release tag of the server's last check (deposits_server._update_check).
 found = None
@@ -316,13 +316,15 @@ def _copy(archive):
 
 def _start():
     """run_server.sh / run_server.bat in the background; log in logs/ (deposits_log). Linux:
-    the output before deposits_log.start() and a crash go to server.log. Windows: the server
-    opens a console of its own (DETACHED_PROCESS), server.log stays empty."""
+    the output before deposits_log.start() and a crash go to server.log. Windows: no window at
+    all (CREATE_NO_WINDOW), so nothing is left behind when update.bat is done; server.log stays
+    empty. DETACHED_PROCESS gave the server an invisible console and its conhost.exe stayed
+    (2.0.56)."""
     log = open(os.path.join(HERE, 'server.log'), 'ab')
 
     if os.name == 'nt':
         command = ['cmd', '/c', os.path.join(HERE, 'run_server.bat')]
-        flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
         subprocess.Popen(command, cwd=HERE, stdout=log, stderr=log, creationflags=flags)
     else:
         command = [os.path.join(HERE, 'run_server.sh')]
