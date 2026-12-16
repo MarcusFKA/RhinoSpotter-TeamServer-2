@@ -376,11 +376,16 @@ status, audit, _ = call(admin_op, '/audit')
 check(12, 'Lea' in members and 'discord.sync' in audit,
       'the login of a mapped member joins it to the group and writes discord.sync')
 
-# --- 13) the welcome page asks whether the member already has an account
-status, welcome, _ = call(lea, '/discord/start')
-check(13, status == 200 and 'Have you been on this team server before' in welcome
-      and 'name="password"' in welcome,
-      'after the first login the member is asked whether it already has an account')
+# --- 13) the question "do you have an account here?" is asked once: a member whose Discord login
+# is already tied only logs in (the user's report: every login started the whole tie process
+# again). A new browser, the way a member comes back the next day.
+again = client()
+status, page, url = start_login(again)
+status2, home = shown_page(again, '/')
+check(13, 'Have you been on this team server before' not in page and 'name="password"' not in page
+      and status2 == 200 and 'Lea' in home,
+      'a member that is already tied only logs in '
+      f'[asked={"Have you been on this team server before" in page} home={status2}]')
 
 # --- 30) a member whose Discord role makes it admin is still asked (the role arrives before the
 # question, so "is admin" must not skip it: that was how the second account came about)

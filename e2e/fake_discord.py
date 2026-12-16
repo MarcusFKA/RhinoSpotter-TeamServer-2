@@ -7,7 +7,7 @@ where the test sets who logs in and with which roles.
     GET  /__calls   the paths called so far (the test checks what was asked)
 
     GET  /oauth2/authorize            -> redirects to <redirect_uri>?code=<code>&state=<state>
-    POST /api/oauth2/token            -> {"access_token": "fake-token", ...} for that code
+    POST /api/oauth2/token            -> {"access_token": "<the setup's token>", ...} for that code
     GET  /api/users/@me               -> the user of the token
     GET  /api/users/@me/guilds/<id>/member -> {"roles": [...], "nick": ...} or 404
     GET  /api/guilds/<id>             -> {"id", "name", "roles": [{"id", "name"}]}
@@ -27,7 +27,8 @@ ROLES = [('800000000000000001', '@everyone'), ('800000000000000002', 'Rhino-Mine
          ('800000000000000003', 'Guest')]
 
 _state = {'user': {'id': '700000000000000001', 'username': 'kay', 'global_name': 'Kay'},
-          'roles': [], 'fail': None, 'calls': [], 'webhook_messages': []}
+          'roles': [], 'fail': None, 'calls': [], 'webhook_messages': [],
+          'token': 'fake-token'}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -69,6 +70,10 @@ class Handler(BaseHTTPRequestHandler):
             _state['roles'] = list(data.get('roles') or [])
             _state['fail'] = None
             _state['webhook_messages'] = []
+            # The token of this setup: the authorize page hands it out, the token exchange gives
+            # its user back. Without it every login came back as the user of the last setup (the
+            # log said "made account" for a fresh member and the first-login page never came up).
+            _state['token'] = 'fake-token-' + str(_state['user'].get('id', ''))
 
             return self._send(200, {'ok': True})
 
@@ -86,7 +91,8 @@ class Handler(BaseHTTPRequestHandler):
                     or form.get('client_secret', [''])[0] != 'fake-secret':
                 return self._send(401, {'error': 'invalid_client'})
 
-            return self._send(200, {'access_token': 'fake-token', 'token_type': 'Bearer',
+            return self._send(200, {'access_token': _state.get('token', 'fake-token'),
+                                    'token_type': 'Bearer',
                                     'expires_in': 604800, 'scope': 'identify guilds.members.read'})
 
         return self._send(404, {'message': 'Not Found'})
@@ -113,13 +119,13 @@ class Handler(BaseHTTPRequestHandler):
             return None
 
         if path == '/api/users/@me':
-            if self.headers.get('Authorization') != 'Bearer fake-token':
+            if self.headers.get('Authorization') != 'Bearer ' + _state.get('token', 'fake-token'):
                 return self._send(401, {'message': '401: Unauthorized'})
 
             return self._send(200, _state['user'])
 
         if path.startswith('/api/users/@me/guilds/'):
-            if self.headers.get('Authorization') != 'Bearer fake-token':
+            if self.headers.get('Authorization') != 'Bearer ' + _state.get('token', 'fake-token'):
                 return self._send(401, {'message': '401: Unauthorized'})
             if _state['fail'] == 'member':
                 return self._send(403, {'message': 'Missing Access', 'code': 50001})

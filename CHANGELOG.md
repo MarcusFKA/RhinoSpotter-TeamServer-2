@@ -1,3 +1,12 @@
+## 2.0.29
+
+- "Log in with Discord" fragt nur beim ersten Mal, ob schon ein Konto da ist: ist der
+  Discord-Nutzer bereits mit einem Konto verknuepft, wird nur eingeloggt und der Browser landet
+  auf seiner Seite. Vorher lief jedes Mal der ganze Verknuepfungsvorgang wieder an.
+- `e2e/fake_discord.py` gibt jedem Setup sein eigenes Token (vorher kam jeder Login als der
+  Nutzer des letzten Setups zurueck - der Test hat das verdeckt).
+- `e2e/discord_e2e.py` Test 13 prueft jetzt die neue Erwartung (frischer Browser, keine Frage).
+
 ## 2.0.28
 
 - Zwei-Schritt-Login auch fuer den Haupt-Login (`--`): `/me` zeigt den Abschnitt mit Zustand und

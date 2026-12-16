@@ -787,6 +787,7 @@ def discord_callback(request: fastapi.Request, code: str = '', state: str = '',
     tie_account = deposits_discord.tie_of(request, state)
     admin.logger.info(f'discord: callback tie_of={tie_account!r} next={next!r}')
 
+    already_tied = False
     with deposits_orm.SessionFactory() as session:
         row = _settings_row(session)
         if not row['client_id'] or not row['client_secret']:
@@ -873,6 +874,9 @@ def discord_callback(request: fastapi.Request, code: str = '', state: str = '',
         elif not account.approved_time:
             account.approved_time = admin._now()
 
+        # The tie state is read BEFORE link(): link() sets the id, and a question after it always
+        # said "already tied" - every login of a fresh member skipped the page (e2e 30/31).
+        already_tied = account.discord_id == str(user_id)
         deposits_discord.link(session, account, user_id)
         done = deposits_discord.apply_roles(session, account, roles)
         if done:
@@ -893,18 +897,22 @@ def discord_callback(request: fastapi.Request, code: str = '', state: str = '',
     # (apply_roles runs above), which is exactly the member who must be asked. Only the login of
     # account "--" itself goes straight on now. A login started from the profile already knows
     # its account: it goes on to /me/discord/done instead.
-    # The welcome page is rendered here instead of a redirect to /discord/start: the redirect
-    # was answered but never followed by the browser (a Set-Cookie on it was not taken), and the
-    # page after the login has to come up.
+    # The question "do you have an account here?" is for a member who was never asked before: the
+    # tie is a one-off. Once the Discord user is tied to an account, every later login only logs
+    # in - asking again offered to tie the account to itself, which started the whole process a
+    # second time (the user's report). `already` is read from the row as it was before this login
+    # touched it.
     welcome = (not next.startswith('/me/discord/done')
-               and account_id != deposits_orm.ACCOUNT_SYSTEM[0])
+               and account_id != deposits_orm.ACCOUNT_SYSTEM[0]
+               and not already_tied)
 
     # The side bar of the pages this module renders reads the login from `_admin`, and this view
     # is one of the open paths (a visitor without a session starts the login here): put the
     # session's name there, or /discord/start would see nobody and send the browser to /login.
     admin._admin.set(account.name)
     admin.logger.info(f'discord: back to {next!r} as {account.name!r} '
-                      f'cookie={token_value[:8]} user={user_id} welcome={welcome}')
+                      f'cookie={token_value[:8]} user={user_id} welcome={welcome} '
+                      f'tied_before={already_tied}')
 
     if welcome:
         response = _welcome(account.name, done, '', request)
