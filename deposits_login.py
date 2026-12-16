@@ -547,7 +547,8 @@ def commander_of_by_name(name):
 
 
 def commander_of(request):
-    """The Commander the session sends the request with, or None."""
+    """The id of the Commander the session sends the request with, or None (this is what the
+    group tables hold: `group_member.commander_id` - never the account's id)."""
     token = request.cookies.get(COOKIE, '')
     if not token:
         return None
@@ -558,7 +559,7 @@ def commander_of(request):
         if row is None or row.commander_id is None:
             return None
 
-        return session.get(deposits_orm.Commander, row.commander_id)
+        return session.get(deposits_orm.Commander, row.commander_id).id
 
 
 def csrf_of(request):

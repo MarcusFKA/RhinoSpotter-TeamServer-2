@@ -27,6 +27,7 @@ import sqlalchemy as sa
 import deposits_admin as admin
 import deposits_auth
 import deposits_discord
+import deposits_login
 import deposits_orm
 import deposits_sharing
 import deposits_util
@@ -268,7 +269,7 @@ def _owner_hooks(session, groups):
 def group_webhooks(request: fastapi.Request):
     """A group owner's own Discord webhooks: its groups, their webhooks, and the form to add one."""
     with deposits_orm.SessionFactory() as session:
-        groups = deposits_discord.groups_managed(session, request.state.account_id)
+        groups = deposits_discord.groups_managed(session, deposits_login.commander_of(request))
         blocks = _owner_hooks(session, groups)
         options = ''.join(f'<option value="{group.id}">{admin._e(group.name)}</option>'
                           for group in groups)
@@ -308,7 +309,8 @@ def _owner_group(session, request, group_id):
     if not group_id.isdigit():
         return None
     group = session.get(deposits_orm.Group, int(group_id))
-    if group is None or not deposits_discord.manages(session, request.state.account_id, group.id):
+    if group is None or not deposits_discord.manages(
+            session, deposits_login.commander_of(request), group.id):
         return None
 
     return group
@@ -325,8 +327,8 @@ def save_group_webhook(request: fastapi.Request):
             hook = session.get(deposits_orm.GroupWebhook, int(hook_id))
             group = session.get(deposits_orm.Group, hook.group_id) if hook is not None \
                 and hook.group_id is not None else None
-            if group is None or not deposits_discord.manages(session, request.state.account_id,
-                                                             group.id):
+            if group is None or not deposits_discord.manages(
+                    session, deposits_login.commander_of(request), group.id):
                 return admin._back('/groups/webhooks?error=' + urllib.parse.quote(
                     'That webhook belongs to another group.'))
             if form.get('delete'):

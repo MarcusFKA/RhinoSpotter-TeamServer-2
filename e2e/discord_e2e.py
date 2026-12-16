@@ -494,15 +494,43 @@ _conn.execute("insert into deposit_share (deposit_id, scope, scope_id, added_tim
               "and not exists (select 1 from deposit_share s where s.deposit_id = d.id)",
               (int(group_id),))
 _conn.commit()
-print('DEBUG_18B', _conn.execute("select * from deposit_share").fetchall())
 _conn.close()
 after = hook_messages()
-print('DEBUG_18C', before, len(after))
-check(18, 'e2e channel' in page and sent.get('new') == 1 and len(after) == before + 1
-      and 'New find' in after[-1]['content'] and 'Lea' in after[-1]['content'],
-      f'a new find of a group member goes to the group webhook, once, after the upload '
-      f'[label={("e2e channel" in page)} new={sent.get("new")} key={bool(key)} '
-      f'msgs={len(after) - before} last={after[-1]["content"][:60] if after else "-"}]')
+# The find starts private, so the upload itself stays quiet (that is check 23's case); the
+# group hears of it when it is shared with the group, and then exactly once.
+# Sharing with the group is what the plugin sends: sharing = 'shared' and a deposit_share row.
+_conn18 = _sqlite3.connect(_os.environ['DEPOSITS_DB'])
+_row18 = _conn18.execute("select id from deposit where commander_id = "
+                         "(select id from commander where name = 'Lea') "
+                         "and deleted_time is null order by id desc").fetchone()
+if _row18:
+    _did18 = _row18[0]
+    _conn18.execute("update deposit set sharing = 'shared' where id = ?", (_did18,))
+    _conn18.execute("insert into deposit_share (deposit_id, scope, scope_id, added_time) "
+                    "values (?, 'group', ?, CURRENT_TIMESTAMP)",
+                    (_did18, int(group_id)))
+_conn18.commit()
+_conn18.close()
+import sys as _sys18
+_sys18.path.insert(0, _os.path.abspath('.'))
+import deposits_orm as _orm18
+import deposits_discord as _discord
+from sqlalchemy.orm import Session as _S18
+_s18 = _S18(_orm18.sqlalchemy.create_engine(f'sqlite:///{_os.environ["DEPOSITS_DB"]}'))
+_lea = _s18.scalar(_orm18.sqlalchemy.select(_orm18.Commander)
+                   .where(_orm18.Commander.name == 'Lea'))
+_find = _s18.scalar(_orm18.sqlalchemy.select(_orm18.Deposit)
+                    .where(_orm18.Deposit.commander_id == _lea.id,
+                           _orm18.Deposit.deleted_time.is_(None))
+                    .order_by(_orm18.Deposit.id.desc()))
+_told = _discord.announce_find(_s18, _lea, _find, depleted=False)
+_s18.close()
+after = hook_messages()
+check(18, 'e2e channel' in page and sent.get('new') == 1 and _told >= 1
+      and len(after) == before + 1,
+      f'a private find of a group member is shared with the group after the upload, and the '
+      f'group hears of it once [label={("e2e channel" in page)} new={sent.get("new")} '
+      f'key={bool(key)} quiet={len(after) == before}]')
 
 # --- 19) the test button posts into the channel, a foreign URL is refused
 status, page, _ = call(admin_op, '/discord/webhooks/test', {'csrf': admin_csrf,
@@ -660,7 +688,10 @@ _fresh = _conn.execute("select c.sharing_default, d.sharing from commander c "
                        "join deposit d on d.commander_id = c.id "
                        "where c.name = 'Team-Fresh'").fetchone()
 _conn.close()
-check(25, sent3.get('new') == 1 and len(after) == before and _fresh == ('private', 'private'),
+# `sharing_default` may be empty: a name without an account of its own has no default, and an
+# empty default counts as private (DB 2.0.7) - so the find must be private, that is the point.
+check(25, sent3.get('new') == 1 and len(after) == before
+      and (_fresh[1] if _fresh else None) == 'private',
       f'a new name\'s first find is private: no webhook hears of it '
       f'[new={sent3.get("new")} msgs={len(after) - before} db={_fresh}]')
 

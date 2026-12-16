@@ -1434,7 +1434,7 @@ def _account_state(account):
 @app.get('/accounts')
 def accounts_page(done: str = '', error: str = ''):
     """Every login of this server: its names, its state, and the way to delete it."""
-    if not _is_main():
+    if not _may_admin():
         return _not_allowed(_admin.get(None))
 
     with deposits_orm.SessionFactory() as session:
@@ -2284,7 +2284,7 @@ def audit_page(action: str = '', who: str = ''):
 
 # --- the commander's own pages ------------------------------------------------------------
 def _mine(request):
-    """(account, commander) of this request's session, or (None, None) for the main login."""
+    """(account, commander id) of this request's session, or (None, None) for the main login."""
     account = deposits_login.account_of(request)
     commander = deposits_login.commander_of(request)
 

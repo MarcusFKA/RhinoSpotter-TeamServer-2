@@ -903,13 +903,14 @@ def announce_find(session, commander, deposit, depleted):
     -> how many messages went out. A new find and a Depleted mark are the two news; an edit is
     not. A private bookmark stays private: the team webhook does not hear of it."""
     kind = 'on_depleted' if depleted else 'on_new'
+    # A private bookmark stays private - everywhere. No sharing row and no default means "not
+    # shared yet", and a find that is not shared yet is private too (DB 2.0.7: every find is a
+    # private bookmark first, so an empty default counts as private).
+    if (deposit.sharing or 'private') == 'private':
+        return 0
     if not wants(all_webhooks(session), kind):
         return 0
     scopes = groups_wanting(session, commander.id, kind)
-    # No sharing row and no default means "not shared yet" (the plugin may not have set it);
-    # only an explicit 'private' keeps a find out of the team's channel.
-    if deposit.sharing == 'private':
-        scopes = [scope for scope in scopes if scope != TEAM_SCOPE]
     if not scopes:
         return 0
     sent = 0
