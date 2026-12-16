@@ -1,3 +1,11 @@
+## 2.0.26
+
+- Zwei-Schritt-Login: der QR-Code ist wieder lesbar. Drei Fehler im selbst gebauten Encoder:
+  das Formatwort wurde falsch gelesen (doppeltes XOR), das Reed-Solomon-Generatorpolynom war
+  verdreht und die Divisionsschleife um eine Stelle verschoben, und die Format-Bits der zweiten
+  Kopie lagen ein Modul zu weit links. Jeder Code wird vor dem Zeichnen mit `qr_check()`
+  zurueckgelesen (Format, Fehlerkorrektur, Text) und ein Fehler landet im Server-Log.
+
 # Changelog
 
 ## 2.0.23
