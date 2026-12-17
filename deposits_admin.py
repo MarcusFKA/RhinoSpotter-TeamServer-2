@@ -744,7 +744,10 @@ def _page(title, body, here='', admin=None, message='', status_code=200):
     links = ''.join(f'<a href="{href}"{" class=on" if href == here else ""}>{label}</a>'
                     for href, label in _nav(admin))
     # Only the main login has a control room; "/" sends every other login to where it belongs.
-    if not _allowed(NEEDS_MAIN) and _allowed(NEEDS_ADMIN):
+    # `who == ''` is the main login itself - asking the rule instead left it without that name
+    # and pointed its own link at "/" (found on 2026-12-17, reported by the user).
+    login = _admin.get(None)
+    if login is not None and login != '' and _allowed(NEEDS_ADMIN):
         links = links.replace('href="/home"', 'href="/"')
     who = _who_box()
     if not message:

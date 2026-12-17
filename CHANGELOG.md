@@ -1,3 +1,13 @@
+## 2.0.74
+
+- **Der Haupt-Login bekommt seinen Control-room-Link zurück.** Beim Einbau des Maintenance-Punkts
+  (2.0.73) fragte `_page()` die Regel `NEEDS_MAIN` statt den angemeldeten Namen zu prüfen – und
+  `NEEDS_MAIN` heißt „Name ist leer", also genau das Gegenteil des Haupt-Logins. Ergebnis: sein
+  erster Menüpunkt zeigte auf `/` statt auf `/home`, und `/` schickt ihn wieder auf `/home` – ein
+  Kreislauf über die Startseite. Jetzt entscheidet der Name: `who != ''` bekommt `/`, der
+  Haupt-Login (`''`) behält `/home`.
+- **Test 13.7** in `e2e/phase1_e2e.py`: das Menü des Haupt-Logins enthält `href="/home"`.
+
 ## 2.0.73
 
 - **„Log out" steht unter dem letzten Menüpunkt**, nicht mehr am Ende der Seite. Die Seitenleiste

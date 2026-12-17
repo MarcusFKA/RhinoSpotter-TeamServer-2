@@ -188,6 +188,12 @@ def main():
     check(13.4, '</nav>' in home and home.index('Log out') < home.index('</nav>'),
           'Log out is inside the side bar\'s navigation, below the last link')
 
+    # --- 13d2) the main login keeps its own control room link (found 2026-12-17): a commander
+    # with the admin role got "/" instead of "/home", and so did the main login by mistake
+    status, home = call(admin_op, '/home')
+    check(13.7, status == 200 and 'href="/home"' in home,
+          f'the main login\'s side bar links to /home ({status})')
+
     # --- 13e) the maintenance page by hand (2.0.73): the main login switches it on, and it stays
     # on until it switches it off - an update of the server must not end it
     status, page = call(admin_op, '/maintenance')
