@@ -53,6 +53,9 @@ os.environ['ADMIN_HOST'] = '127.0.0.1'
 os.environ['ADMIN_PASSWORD'] = 'ein sehr langes Passwort'
 os.environ['REGISTRATION_MODE'] = 'invite'
 os.environ['DEPOSITS_DB'] = str(_db)
+# Diese Datei gehört der Suite; create_tables() darf nur sie leeren (Wächter in
+# deposits_orm._protected_db seit dem Vorfall vom 2026-12-17).
+os.environ['DEPOSITS_ALLOW_WIPE'] = '1'
 os.environ['PW'] = 'ein sehr langes Passwort'
 # 'invite': the suite registers one account the normal way (invitation code + approval), the
 # way a member had it before Discord. A closed server would refuse that code.

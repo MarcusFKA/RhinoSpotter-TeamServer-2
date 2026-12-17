@@ -37,6 +37,8 @@ def init(force):
         sys.exit(f'{db} exists. Use "upgrade" for an older db, '
                  f'or "init --force" to delete its data.')
 
+    # init makes the database it names - that is the one exception create_tables() allows
+    os.environ.setdefault('DEPOSITS_ALLOW_WIPE', '1')
     deposits_orm.create_tables()
 
     # Holds every access key; Linux: owner only.

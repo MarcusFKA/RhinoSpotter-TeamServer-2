@@ -82,6 +82,11 @@ class Browser:
             first, _, rest = line.partition(';')
             name, _, value = first.partition('=')
             name, value = name.strip(), value.strip()
+            # A browser keeps a quoted cookie value without its quotes, and sends it back bare
+            # (2.0.68: the state cookie is sent quoted, and the callback compared a quoted value
+            # with a bare one - every Discord login was refused as "not from this browser").
+            if len(value) > 1 and value[0] == '"' and value[-1] == '"':
+                value = value[1:-1]
             if not name:
                 continue
             # A cookie is set for a path: one set for / (the session) does not replace another
@@ -129,7 +134,11 @@ def call(op, path, form=None, base=ADMIN):
     if data is not None:
         headers['Content-Type'] = 'application/x-www-form-urlencoded'
     if op.cookies:
-        headers['Cookie'] = op.header()
+        # A browser sends a cookie value decoded (a "%7C" the server quoted comes back as "|"),
+        # and so does this (2.0.68: the state cookie carried "%7C/" and the callback compared it
+        # with the decoded "|/" of the query - every Discord login was refused).
+        headers['Cookie'] = '; '.join(
+            f'{name}={urllib.parse.unquote(value)}' for name, _, value in op.cookies)
     request = urllib.request.Request(base + path, data=data, headers=headers)
     try:
         with OPENER.open(request, timeout=30) as answer:
@@ -158,8 +167,12 @@ def shown_page(op, path, form=None):
     """The page at `path`, also when the server first answers "go to the login" (303): a browser
     follows that, and so does this. Returns (status, page) of the page that is shown."""
     status, body, url = call(op, path, form)
-    if status == 303:
-        return call(op, path_of(url))[:2]
+    # A browser follows every 303 of the way on: "/" is the start page and sends a signed-in
+    # member on too (2.0.68).
+    for _ in range(3):
+        if status != 303:
+            break
+        status, body, url = call(op, path_of(url))
 
     return status, body
 
@@ -209,7 +222,7 @@ def upload(key, name):
 
 
 def logged_in(op):
-    status, page, _ = call(op, '/')
+    status, page, _ = call(op, '/home')
     return 'Log in' not in page and 'Control room' in page or 'My deposits' in page
 
 
@@ -219,7 +232,7 @@ admin_op = client()
 # own name along is the same as an empty one (the server takes it so).
 login_page_status, login_page, _ = call(admin_op, '/login')
 call(admin_op, '/login', {'name': '--', 'password': os.environ['PW']})
-status, home, _ = call(admin_op, '/')
+status, home, _ = call(admin_op, '/home')
 admin_csrf = token(home)
 status, page, _ = call(admin_op, '/discord')
 check(1, status == 200 and 'The Discord login is off' in page and 'client secret' in page,
@@ -288,7 +301,9 @@ def start_login(op):
     # is a path on the server, which the next call takes.
     status, page, url = call(op, target, base=FAKE)
     # The callback answers with a redirect to the page after the login; a browser follows it.
-    follow = path_of(url)
+    # A 302 of the fake Discord is read the way call() reads a 303 (a page's "go here"): its
+    # Location is the way on, not the address the test asked for (2.0.68).
+    follow = path_of(url) if status in (302, 303) else path_of(target)
     # The callback is the step that swaps the code for a session - a code is good only once, so
     # it is followed here, once, and not again further down. A callback that only redirects back
     # to itself (a refused login) is no page: that answer is what the test reads.
@@ -300,16 +315,19 @@ def start_login(op):
         follow = again
 
     status, page, url = call(op, follow)
-    print('DEBUG_STEP', follow[:40], '->', path_of(url)[:40], status,
-          page[page.find('<main'):][:70].replace('\n', ' '))
     # The page after the login may redirect once more (a Discord account that is an admin goes
     # on to its own pages): a browser follows that too.
+    # A redirect to "/" is the server's own way on (2.0.68: "/" is the start page and sends a
+    # signed-in member on) - a browser follows it like any other.
     again = path_of(url)
-    if again.rstrip('/') != follow.rstrip('/'):
+    for _ in range(3):
+        if again.rstrip('/') in (follow.rstrip('/'), '', '/'):
+            break
         status, page, url = call(op, again)
-        third = path_of(url)
-        if third.rstrip('/') != again.rstrip('/'):
-            return call(op, third)
+        follow, again = again, path_of(url)
+
+    if again.rstrip('/') not in ('', '/'):
+        status, page, url = call(op, again)
 
     return status, page, url
 
@@ -320,7 +338,9 @@ fake_setup(user={'id': '700000000000000010', 'username': 'guest', 'global_name':
 guest = client()
 status2, page2, _ = start_login(guest)
 status3, after = shown_page(guest, '/')
-check(6, 'No access' in page2 and 'Log in' in after,
+# Without a session the start page is shown (2.0.68: "/" no longer redirects to /login), and its
+# way in is the "Log in" button.
+check(6, 'No access' in page2 and ('Log in' in after or 'href="/login"' in after),
       'a Discord user without an allowed role gets no session')
 
 # --- 7) a user with the allowed role gets in
@@ -328,10 +348,7 @@ fake_setup(user={'id': '700000000000000001', 'username': 'kay', 'global_name': '
            roles=[ROLE_OK])
 kay = client()
 status2, page2, url2 = start_login(kay)
-print('DEBUG7C', status2, url2[:40], page2[page2.find('<main'):][:130].replace('\n', ' '),
-      list(kay.cookies))
-status3, after = shown_page(kay, '/')
-print('DEBUG7D', status3, after[after.find('<main'):][:130].replace('\n', ' '))
+status3, after = shown_page(kay, '/deposits')
 check(7, 'My deposits' in after or 'My profile' in after,
       'a Discord user with the allowed role is logged in (first login makes the account)')
 
@@ -394,6 +411,11 @@ status, page, url = start_login(again)
 # The browser lands on the page the login sent it to (that is what a browser does); the page the
 # test opens by hand is the one after a fresh login, with the pending cookie still there.
 status_s, start_page = shown_page(again, path_of(url))
+if path_of(url).rstrip('/') in ('', '/'):
+    # No page of its own came back (the login already sent the browser on): the test asks the
+    # member's own page, which is where a browser would have landed (2.0.68: "/" is the start
+    # page and only sends on).
+    status_s, start_page, _u = call(again, '/deposits')
 check(13, 'Have you been on this team server before' not in page and 'name="password"' not in page
       and 'Have you been on this team server before' not in start_page
       and 'name="password"' not in start_page
@@ -419,7 +441,7 @@ fake_setup(user={'id': '700000000000000050', 'username': 'neuprofil', 'global_na
 newcomer = client()
 status, welcome, _ = start_login(newcomer)
 status, page, _ = call(newcomer, '/discord/link', {'csrf': token(welcome), 'skip': '1'})
-status, home = shown_page(newcomer, '/')
+status, home = shown_page(newcomer, '/deposits')
 status, accounts_page, _ = call(admin_op, '/accounts')
 import sqlite3 as _sq31
 _count = _sq31.connect(os.environ['DEPOSITS_DB']).execute(
@@ -463,7 +485,7 @@ check(14, 'do not match' in page,
 # --- 15) with the right password the login moves to the existing account
 status, page, _ = call(marcus, '/discord/link', {'csrf': token(welcome), 'name': 'Marcus-Old',
                                                  'password': 'a long password 1'})
-status, home = shown_page(marcus, '/')
+status, home = shown_page(marcus, '/deposits')
 status, accounts, _ = call(admin_op, '/accounts')
 check(15, 'Marcus-Old' in home and 'Marcus-Old' in accounts,
       'the right password ties the Discord login to the account that was there before')

@@ -69,7 +69,7 @@ def admin():
     """Log in as account "--" and return the opener with the session's CSRF token."""
     _, opener = client()
     call(opener, '/login', {'name': '--', 'password': os.environ['PW']})
-    status, page = call(opener, '/')
+    status, page = call(opener, '/home')
     return opener, token(page)
 
 
@@ -136,8 +136,8 @@ def main():
     _, waiting = client()
     call(waiting, '/login', {'name': 'CMDR Neu', 'password': 'ein langes Passwort'})
     status, after = call(waiting, '/')
-    check(9, 'Log in' in after and 'Control room' not in after,
-          'a request cannot log in before approval')
+    check(9, 'Log in' in after and 'Control room' not in after and 'team server' in after,
+          'a request cannot log in before approval (the start page offers the way in)')
 
     # --- 10) the admin sees the request
     status, requests_page = call(admin_op, '/requests')
@@ -162,10 +162,10 @@ def main():
     # --- 13) the role gate keeps it off the admin pages
     status, _ = call(commander, '/accounts')
     status2, _ = call(commander, '/requests')
-    status3, home = call(commander, '/')
+    status3, home = call(commander, '/home')
     check(13, status == 403 and status2 == 403 and 'My deposits' in home
           and 'Control room' not in home,
-          f'commander is kept off admin pages ({status}, {status2}); "/" sends it on')
+          f'commander is kept off admin pages ({status}, {status2}); "/home" sends it on')
 
     # --- 14/15) the profile makes itself a new access key
     check(14, 'action="/me/key"' in profile, 'the profile offers a new access key')
@@ -186,8 +186,13 @@ def main():
     check(16, status == 200 and status2 == 200 and 'CMDR Neu' in profile2,
           'new password works after the change')
 
+    # /me of a session that ended answers with a redirect to the login (2.0.68 - only the start
+    # page / is answered without a redirect); what counts is that it no longer shows a profile.
     status3, old_page = call(other_device, '/me')
-    check(17, 'Log in' in old_page and 'My profile' not in old_page,
+    # The page that comes back is the main login's own page (title "My profile" too) - so the
+    # test asks for the marker of a real profile, the password form.
+    check(17, '/me/password' not in old_page
+          and ('Log in' in old_page or 'The main login' in old_page or status3 == 303),
           'the other session of the account ended with the password change')
 
     status4, own_page = call(commander, '/me')
@@ -250,7 +255,7 @@ def main():
 
     # --- 40) an existing name cannot get a code (a code is for a new name)
     # the main login's pages carry no CSRF token (its session cookie is the token itself)
-    _, admin_page = call(admin_op, '/')
+    _, admin_page = call(admin_op, '/home')
     # the name this run's approved account has at this point ("CMDR Neu" is renamed in test 47,
     # which comes later): a name that exists already gets no code
     status, page = call(admin_op, '/invitations',
@@ -261,14 +266,14 @@ def main():
     # --- 41/42) the side bar says which commander is logged in, and with which rights
     status, profile = call(commander, '/me')
     status, deposits_page = call(commander, '/deposits')
-    status, home = call(commander, '/')
+    status, home = call(commander, '/deposits')
     line = re.search(r'Logged in as</span>.*?<b[^>]*>([^<]*)</b>.*?<span[^>]*>([^<]*)</span>',
                      deposits_page or '', re.S)
     check(41, bool(line) and line.group(1) == 'CMDR Neu' and 'commander' in line.group(2),
           f'a commander sees its own name and its rights in the side bar '
           f'[{line.groups() if line else deposits_page[:120]!r}]')
 
-    status, admin_home = call(admin_op, '/')
+    status, admin_home = call(admin_op, '/home')
     admin_line = re.search(r'Logged in as</span>.*?<b[^>]*>([^<]*)</b>.*?<span[^>]*>([^<]*)</span>',
                            admin_home or '', re.S)
     check(42, bool(admin_line) and admin_line.group(1) == '--' and 'admin' in admin_line.group(2),
@@ -323,7 +328,7 @@ def main():
 
     status, _ = call(admin_op, '/accounts/0/delete', {'csrf': admin_token, 'confirm': '--'})
     status2, _ = call(admin_op, '/accounts')
-    check(25, status == 403 and 'Control room' in call(admin_op, '/')[1],
+    check(25, status == 403 and 'Control room' in call(admin_op, '/home')[1],
           f'account "--" (the admin login) cannot be deleted ({status})')
 
     # --- 26..32) the audit log (PLAN.md phase 3)
@@ -353,7 +358,7 @@ def main():
 
     # --- 46) the side bar is the admin menu on every admin page, not a commander's
     menus = {}
-    for path in ('/', '/accounts', '/requests', '/groups', '/audit', '/discord', '/deposits'):
+    for path in ('/home', '/accounts', '/requests', '/groups', '/audit', '/discord', '/deposits'):
         status, body = call(admin_op, path)
         # the side bar's links (an admin has /groups in it, a commander /groups/webhooks)
         nav = re.search(r'<nav aria-label="Sections">(.*?)</nav>', body or '', re.S)

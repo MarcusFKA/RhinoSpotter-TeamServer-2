@@ -61,6 +61,9 @@ for _suffix in ('', '-wal', '-shm'):
 
 os.environ['DEPOSITS_ENV'] = str(env_file)
 os.environ['DEPOSITS_DB'] = str(_db)
+# Diese Datei gehört der Suite; create_tables() darf nur sie leeren (Wächter in
+# deposits_orm._protected_db seit dem Vorfall vom 2026-12-17).
+os.environ['DEPOSITS_ALLOW_WIPE'] = '1'
 
 sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)

@@ -477,12 +477,12 @@ beside it, and a marker file `maintenance.on` that switches it on.
      json have to be readable.
    - **`{REQUEST_URI}` `negate="true"` for `/health`** - the health check has to stay honest while
      the server is away. IIS answers it with 502 then, which is what a monitor should see.
-   - **The start page (`/`) is not covered yet.** Its path is empty and the pattern above does not
-     take it, so with the marker up `/` still goes to the login page while every other address
-     shows the maintenance page. A second rule for it was tried on the live site and taken out
-     again: `^/?$` also matched other addresses (IIS tests only part of the path), `^$` alone never
-     fired, and a pattern ending in `.*$` matched everything, marker or not. Leave it out until a
-     form is found that only takes `/`.
+   - **The start page (`/`) needs no rule of its own since 2.0.68.** `/` is a page of the server
+     that answers without a session (the way in, the status, the newest upload); a signed-in
+     visitor is sent on from there to the control room or to the deposits. So the one rule above
+     covers it like every other address, and no second rule is needed: `^/?$` also matched other
+     addresses on the live site (IIS tests only part of the path), `^$` alone never fired, and a
+     pattern ending in `.*$` matched everything, marker or not. Do not add one.
 
 4. **`update.bat` / `update.sh` switch it on and off themselves** (2.0.66): `deposits_update.py`
    writes `maintenance.on` before it stops the server and removes it once `/health` answers again.

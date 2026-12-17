@@ -588,8 +588,48 @@ def ensure_schema():
         make_audit_triggers(connection)
 
 
+def _protected_db():
+    """Why `DB_FILEPATH` must not be wiped, or '' when it may be (2026-12-17).
+
+    `create_tables()` drops every table. On 2026-12-17 a test run let that happen to the
+    production database: the app was already imported, `DEPOSITS_DB` pointed at the real file,
+    and one `create_if_empty()` emptied it. Two things protect it now, whatever the caller did:
+    a file that already holds an account, a find or an audit line is never wiped, and the file
+    that `.env` names (the server's own) is only wiped when `DEPOSITS_ALLOW_WIPE=1` is set
+    beside it - a test sets that only for a database of its own."""
+    if not os.path.isfile(DB_FILEPATH):
+        return ''
+
+    try:
+        import sqlite3
+
+        with sqlite3.connect(f'file:{DB_FILEPATH}?mode=ro', uri=True) as connection:
+            for table in ('account', 'deposit', 'audit'):
+                try:
+                    if connection.execute(f'select 1 from {table} limit 1').fetchone():
+                        return (f'{DB_FILEPATH} holds data ({table}): refusing to wipe it '
+                                f'(create_tables drops every table)')
+                except sqlite3.DatabaseError:
+                    continue
+    except sqlite3.Error as error:
+        return f'{DB_FILEPATH} cannot be read ({error}): refusing to wipe it'
+
+    env_path = os.path.abspath(str(_DEFAULT_DB))
+    if (os.path.abspath(DB_FILEPATH) == env_path
+            and os.environ.get('DEPOSITS_ALLOW_WIPE', '') != '1'):
+        return (f'{DB_FILEPATH} is the database .env names (the server\'s own): refusing to wipe '
+                f'it without DEPOSITS_ALLOW_WIPE=1')
+
+    return ''
+
+
 def create_tables():
-    """Create every table and fill the lookup tables. Drops existing tables first."""
+    """Create every table and fill the lookup tables. Drops existing tables first - but never
+    a database that holds data, and never the server's own (see _protected_db)."""
+    why = _protected_db()
+    if why:
+        raise SystemExit(f'create_tables: {why}')
+
     Declarative_Base.metadata.drop_all(engine)
     Declarative_Base.metadata.create_all(engine)
     with engine.begin() as connection:

@@ -161,10 +161,12 @@ def main(folder=HERE, port=9081):
     check('json: reason, started, until, by', set(data) == {'reason', 'started', 'until', 'by'})
     check('page: shows all four fields', all(f'id="{k}"' in page for k in data))
 
-    # 4. marker gone
+    # 4. marker gone: "/" is answered by the server again - and it answers with a page, not
+    # with a redirect (2.0.68: the start page, the one address the maintenance rule keeps free)
     os.remove(marker)
-    status, _, body = get('/')
-    check('marker gone: / answers normally again', status == 200 and 'the admin page' in body)
+    status, location, body = get('/')
+    check('marker gone: / answers with a page of the server again (no redirect)',
+          status == 200 and location is None and 'the admin page' in body)
 
     server.shutdown()
 

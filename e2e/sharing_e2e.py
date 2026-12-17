@@ -110,7 +110,7 @@ class AdminUI:
     def login(self):
         """Log in as "--" (ADMIN_PASSWORD of the test env), then take the token from a page."""
         self._call('/login', {'name': '--', 'password': ADMIN_PASSWORD})
-        status, page = self._call('/')
+        status, page = self._call('/home')
         found = re.search(r'name="csrf" value="([^"]*)"', page)
         self.csrf = found.group(1) if found else None
 
@@ -157,7 +157,8 @@ class Server:
                 pathlib.Path(str(self.db) + suffix).unlink(missing_ok=True)
         # PORT as well: the CLI and /health must talk to this server, not to one on the default
         # port (a running one would make "share" refuse and send the keys nowhere).
-        self.env = {**os.environ, 'DEPOSITS_DB': str(self.db), 'PORT': '9077',
+        self.env = {**os.environ, 'DEPOSITS_DB': str(self.db), 'DEPOSITS_ALLOW_WIPE': '1',
+                    'PORT': '9077',
                     'ADMIN_PASSWORD': ADMIN_PASSWORD, 'ADMIN_PORT': '9078'}
         self.url = 'http://127.0.0.1:9077'
         self.port = 9077
@@ -226,6 +227,8 @@ def main():
     # Produktions-DB, und die Suite schriebe ihre Commander dorthin.
     global deposits_orm
     os.environ['DEPOSITS_DB'] = str(server.db)
+    # Eigene Datei der Suite: create_tables() darf nur sie leeren (Wächter seit 2026-12-17).
+    os.environ['DEPOSITS_ALLOW_WIPE'] = '1'
     import deposits_orm
 
     env = getattr(server, 'env', None)

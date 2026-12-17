@@ -1,3 +1,42 @@
+## 2.0.68
+
+- **Die Startseite (`/`) ist jetzt eine eigene Seite des Servers** – der saubere Weg für die
+  Wartungsregel. Vorher antwortete `/` mit einer Weiterleitung auf `/login`; die IIS-Regel kann eine
+  Weiterleitung nicht mit der Wartungsseite beantworten, deshalb war `/` der einzige Adresse, die
+  während der Wartung nicht abgedeckt war.
+  - `/` zeigt ohne Sitzung eine kurze Startseite (was der Server ist, „Log in", „Status"); wer
+    angemeldet ist, wird weitergeleitet (Commander → `/deposits`, Haupt-Login → `/home`).
+  - `/` steht dafür in der Liste der Seiten ohne Sitzung (`is_open` im Guard) und wird dort
+    trotzdem angemeldet geprüft: ein angemeldeter Besucher wird weitergeleitet, ein Konto mit
+    gesetztem Passwort landet wie überall auf der Passwortseite. Nur ein Besucher **ohne**
+    Sitzung bekommt die Startseite – die Wartungsregel schickt IIS an diese Adresse, bevor der
+    Server überhaupt gefragt wird.
+  - Der Haupt-Login landet auf `/` jetzt auf dem Control room unter **`/home`**; die Seite ist
+    dieselbe. Die Seitenleiste führt mit „Control room" auf `/home`, „Backups" auf
+    `/home#backups`; für Logins ohne Control room zeigt dieser Link auf `/`, die Startseite
+    schickt sie weiter. „Not allowed" führt zurück auf `/home` statt `/`.
+- **Tests angepasst:** `e2e/phase1_e2e.py`, `e2e/sharing_e2e.py`, `e2e/discord_e2e.py` und
+  `e2e/deposits_server_e2e.py` fragen den Control room unter `/home`; `e2e/discord_e2e.py` folgt
+  Weiterleitungen über `/` hinaus (die Startseite leitet angemeldete Besucher weiter).
+- **Eine Datenbank mit Daten wird nie mehr geleert.** `create_tables()` (es legt alle Tabellen neu
+  an) verweigert jetzt jede Datei, die schon ein Konto, einen Fund oder eine Audit-Zeile enthält,
+  und ebenso die Datei, die `.env` nennt – für die muss `DEPOSITS_ALLOW_WIPE=1` gesetzt sein.
+  Grund: am 2026-12-17 lief eine Testsuite gegen die echte Datenbank und leerte sie; sie wurde aus
+  `backups/` zurückgespielt. `deposits_cli.py init` setzt die Freigabe selbst, die E2E-Runner
+  setzen sie für ihre eigene Datei. Nach einem Rückspielen legt `make_audit_triggers()` die beiden
+  Append-only-Trigger des Audit-Logs wieder an (das tat der Serverstart schon immer, das Zurückspielen
+  von Hand nicht).
+- **Discord-Login wieder erreichbar:** der Callback (`/discord/callback`) stand in `is_open`, aber
+  nicht in der Liste der Adressen, die der Guard ohne Sitzung weiterreicht – ein Browser, der von
+  Discord ohne Sitzung zurückkam, wurde auf `/login` geschickt statt zum Callback. Jetzt kommt der
+  Callback durch, und der Login funktioniert in einem frischen Browser wieder.
+  `e2e/maintenance_probe.py` prüft, dass `/` ohne Merker wieder eine Seite des Servers liefert
+  (keine Weiterleitung).
+- **Was noch zu tun ist:** die IIS-Regel in `D:\inetpub\rhino\web.config` muss `/` **nicht** mehr
+  ausnehmen – sie deckt es jetzt von selbst ab, weil `/` auf derselben Adresse bleibt. Der alte
+  Hinweis „The start page (`/`) is not covered yet" in `docs/OPERATIONS.md` ist damit erledigt
+  und im selben Zug ersetzt.
+
 ## 2.0.67
 
 > **Language:** from 2.0.67 on, the text of a GitHub release is written in English, like the

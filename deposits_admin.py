@@ -284,6 +284,20 @@ p { margin: 0; }
 .side .up { display: inline-flex; align-items: center; gap: 6px; min-height: 32px;
   color: var(--dim); text-decoration: none; font-size: 13px; }
 .side .up:hover { color: var(--accent); }
+
+/* The start page (/): the same look without the side bar - it is the page the site is opened
+   with, and during maintenance the one address that stays free (2.0.68). */
+.start { max-width: 620px; margin: 0 auto; padding: 8vh 24px; display: flex;
+  flex-direction: column; gap: 24px; }
+.start .brand { gap: 14px; } .start .brand b { font-size: 22px; }
+.start .brand span { font-size: 12px; }
+.start p { color: var(--soft); }
+.start .box { gap: 14px; }
+.start .box a { min-height: 44px; display: flex; align-items: center; justify-content: center;
+  padding: 0 16px; background: var(--accent); color: var(--bg); font-weight: 600;
+  text-decoration: none; }
+.start .box a.ghost { background: none; border: 1px solid var(--edge); color: var(--soft); }
+.start .foot { font: 12px var(--mono); color: var(--dim); }
 """
 
 LOGO = ('<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#f0a43a" '
@@ -291,9 +305,9 @@ LOGO = ('<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#f0
         'aria-hidden="true"><path d="M12 2l8 5v10l-8 5-8-5V7z"/>'
         '<path d="M12 2v20M4 7l16 10M20 7L4 17"/></svg>')
 
-NAV = (('/', 'Control room'), ('/commanders', 'Commanders'), ('/accounts', 'Accounts'),
+NAV = (('/home', 'Control room'), ('/commanders', 'Commanders'), ('/accounts', 'Accounts'),
        ('/groups', 'Groups'), ('/deposits', 'Deposits'), ('/requests', 'Requests'),
-       ('/invitations', 'Invitations'), ('/#backups', 'Backups'), ('/audit', 'Audit log'),
+       ('/invitations', 'Invitations'), ('/home#backups', 'Backups'), ('/audit', 'Audit log'),
        ('/blacklist', 'Blacklist'), ('/discord', 'Discord'), ('/me', 'My profile'))
 
 # A commander's own pages (role 'user'): no accounts, no other names, no log.
@@ -458,13 +472,15 @@ async def guard(request, call_next):
     # /discord/start: the page right after a Discord login. The browser that comes back has the
     # session and the pending cookie, but a member who opens it without one used to be sent to
     # /login - and that is the page with the name and password fields.
-    is_open = (path in ('/login', '/login/code', '/join', '/favicon.svg', '/favicon.ico',
+    # "/" is open too (2.0.68): it is the start page, and the one address the maintenance rule
+    # keeps free - it answers without a session and leads on by itself.
+    is_open = (path in ('/', '/login', '/login/code', '/join', '/favicon.svg', '/favicon.ico',
                         '/discord/login', '/discord/callback', '/discord/start',
                         '/clear-cookies')
                or path.startswith(links))
     who = None
 
-    if not refused and not is_open:
+    if not refused and (not is_open or path == '/'):
         who = deposits_login.logged_in(request)
         _admin.set(who)
 
@@ -479,12 +495,16 @@ async def guard(request, call_next):
         request.state.account_id = deposits_orm.ACCOUNT_SYSTEM[0]
         request.state.admin = False
 
+    # "/" is answered without a redirect (2.0.68) - that is the point of the start page: a visitor
+    # without a session gets it, one with a session is sent on by the page itself, and a member
+    # whose password an admin set lands on the password page. Every other page keeps its checks.
     if refused:
         response = _text(*refused)
     elif upload:
         async with _upload_slot:
             response = await call_next(request)
-    elif is_open or who is not None:
+    elif who is not None or path in ('/login', '/login/code', '/join', '/discord/login',
+                                     '/discord/callback', '/discord/start', '/'):
         # A password an admin set for the account has to be replaced first: only the password
         # page, the way out and the login stay open until then.
         if who and path not in ('/me/password', '/logout'):
@@ -563,9 +583,9 @@ NEEDS_COMMANDER = 'commander'  # any account with a live commander name
 NEEDS_ANY = 'any'            # everyone with a session
 
 # href -> rule. NAV_NEEDS holds the admin side bar; NAV_COMMANDER is the commander's own.
-NAV_NEEDS = {'/': NEEDS_MAIN, '/commanders': NEEDS_ADMIN, '/accounts': NEEDS_ADMIN,
+NAV_NEEDS = {'/home': NEEDS_MAIN, '/commanders': NEEDS_ADMIN, '/accounts': NEEDS_ADMIN,
              '/groups': NEEDS_ADMIN, '/deposits': NEEDS_COMMANDER,
-             '/requests': NEEDS_ADMIN, '/invitations': NEEDS_ADMIN, '/#backups': NEEDS_MAIN,
+             '/requests': NEEDS_ADMIN, '/invitations': NEEDS_ADMIN, '/home#backups': NEEDS_MAIN,
              '/audit': NEEDS_ADMIN, '/blacklist': NEEDS_ADMIN, '/discord': NEEDS_MAIN,
              '/me': NEEDS_ANY}
 
@@ -594,8 +614,11 @@ def _nav(admin=True):
     if not admin:
         return NAV_COMMANDER
 
+    # The control room's link stays in the side bar even where its page is not for this login
+    # (2.0.68): _page points it at "/", and the start page sends the visitor on to where it
+    # belongs - so the first link never vanishes from under the cursor.
     links = tuple((href, label) for href, label in NAV
-                  if _allowed(NAV_NEEDS.get(href, NEEDS_ADMIN)))
+                  if href == '/home' or _allowed(NAV_NEEDS.get(href, NEEDS_ADMIN)))
 
     return _marked_off(links)
 
@@ -667,6 +690,9 @@ def _page(title, body, here='', admin=None, message='', status_code=200):
 
     links = ''.join(f'<a href="{href}"{" class=on" if href == here else ""}>{label}</a>'
                     for href, label in _nav(admin))
+    # Only the main login has a control room; "/" sends every other login to where it belongs.
+    if not _allowed(NEEDS_MAIN) and _allowed(NEEDS_ADMIN):
+        links = links.replace('href="/home"', 'href="/"')
     who = _who_box()
     if not message:
         message = _pending_message()
@@ -691,10 +717,12 @@ def _csrf(view):
 
 def _not_allowed(who=None):
     """403 in the page's own design: someone is logged in but this account may not go there."""
+    home, label = ('/home', 'Back to the control room') if who else ('/login', 'Log in')
+
     return _html('Not allowed', (
         '<div class="shell"><main><h1>Not allowed</h1>'
         '<p>Not allowed for this account: ask an admin of this team server.</p>'
-        f'<p><a class="button" href="/">{"Back to the control room" if who else "Log in"}</a></p>'
+        f'<p><a class="button" href="{home}">{label}</a></p>'
         '</main></div>'), 403)
 
 
@@ -1285,8 +1313,48 @@ def service_page(request: fastapi.Request):
     return _service_page(request)
 
 
+def _start_page():
+    """The page under the site's own address: what this server is, and the way in. It is the one
+    address the web server keeps free while the maintenance page is up (`maintenance.on` next to
+    the site files) - a visitor without a session must find a page here, never a redirect to the
+    login (2.0.68)."""
+    with deposits_orm.SessionFactory() as session:
+        _, _, newest = _home_counts(session)
+
+    if newest:
+        fresh = f'<p class="foot">Newest upload: {newest:%Y-%m-%d %H:%M} UTC</p>'
+    else:
+        fresh = ''
+
+    return _html('Start', (
+        f'<div class="start"><div class="brand">{LOGO}'
+        f'<div><b>RHINOSPOTTER</b><span>team server {_e(deposits_update.VERSION)}</span></div></div>'
+        '<p>Spots from RhinoSpotter, kept on a team server: every find stays here once it is '
+        'uploaded, and the team decides who may see it.</p>'
+        '<div class="box"><a href="/login">Log in</a>'
+        '<a class="ghost" href="/health">Status</a></div>'
+        f'{fresh}</div>'))
+
+
 @app.get('/')
-def home():
+def start_page():
+    """The start page - the address the site is opened with, and the one the maintenance rule
+    keeps free. A visitor without a session gets the page with the way in (2.0.68); a commander
+    is sent on to its deposits, the main login to the control room."""
+    who = _admin.get(None)
+    if who == '':
+        return _back('/home')
+
+    if who:
+        return _back('/deposits')
+
+    return _start_page()
+
+
+@app.get('/home')
+def control_room():
+    """Control room (the admin's overview), at /home since 2.0.68: the start page / stays free
+    for the maintenance page."""
     # A commander's own page is /deposits; the control room belongs to the admins.
     if _admin.get(None) not in ('', None):
         return _back('/deposits')
@@ -1347,7 +1415,7 @@ Undo a delete: restore one.</span></div>
 {backup_rows}</table></div>
 </section>
 {migration}
-{service} """, '/')
+{service} """, '/home')
 
 
 def _role_filter(commanders, waiting, role):

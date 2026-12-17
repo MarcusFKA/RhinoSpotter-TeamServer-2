@@ -1212,9 +1212,9 @@ def main():
     auth = ("admin", password)
     origin = {"Origin": admin}
     main_root = requests.get(base26 + "/", timeout=5).status_code
-    no_auth = requests.get(admin + "/", timeout=5)
+    no_auth = requests.get(admin + "/home", timeout=5)
     wrong = requests.get(admin + "/", auth=("admin", "wrong-password-1"), timeout=5)
-    home = requests.get(admin + "/", auth=auth, timeout=5)
+    home = requests.get(admin + "/home", auth=auth, timeout=5)
     check("26 admin only on its own port: main port / is 404; admin 401 without and with a wrong password, 200 with it",
           main_root == 404 and no_auth.status_code == 401 and "Basic" in no_auth.headers.get("WWW-Authenticate", "")
           and wrong.status_code == 401 and home.status_code == 200 and "RhinoSpotter team server" in home.text,
@@ -1261,10 +1261,11 @@ def main():
     page_ann, key_ann = add_cmdr("Ann<b>")
     _, key_bob = add_cmdr("Bob")
     dup, key_dup = add_cmdr("Bob")
-    home = requests.get(admin + "/", auth=auth, timeout=5)
-    check("26 add: page shows the 64-hex key once, the home page only its first 4; name HTML escaped; duplicate refused without 500",
-          key_ann and key_bob and key_ann not in home.text and key_ann[:4] in home.text and "Ann&lt;b&gt;" in home.text
-          and "Ann<b>" not in home.text and dup.status_code == 200 and "exists already" in dup.text and key_dup is None,
+    crew_page = requests.get(admin + "/commanders", auth=auth, timeout=5)
+    check("26 add: page shows the 64-hex key once, the commanders page only its first 4; name HTML escaped; duplicate refused without 500",
+          key_ann and key_bob and key_ann not in crew_page.text and key_ann[:4] in crew_page.text
+          and "Ann&lt;b&gt;" in crew_page.text and "Ann<b>" not in crew_page.text
+          and dup.status_code == 200 and "exists already" in dup.text and key_dup is None,
           f"dup {dup.status_code}")
     url26 = base26 + "/submit"
     ann_entries = [entry("E2E Admin A", 10.0, 20.0, system="Sys<script>alert(1)</script>"),
@@ -1338,7 +1339,7 @@ def main():
     check("26 delete all of a commander: wrong name deletes nothing, right name removes only theirs",
           "Nothing deleted" in wrong_confirm.text and bodies3 == bodies2 and right_confirm == 303
           and bodies4 == ["E2E Admin Bob"], f"{bodies3} -> {bodies4}")
-    home = requests.get(admin + "/", auth=auth, timeout=5).text
+    home = requests.get(admin + "/home", auth=auth, timeout=5).text
     check("26 status counts live and deleted apart",
           '<span class="big" id="live">1</span><span class="dim" id="deleted">3 deleted</span>' in home,
           re.sub(r"\s+", " ", home)[:300])
@@ -1347,7 +1348,7 @@ def main():
     made = requests.post(admin + "/backup", auth=auth, headers=origin, timeout=10, allow_redirects=False).status_code
     after_b = set(os.listdir(backup_dir26)) if os.path.isdir(backup_dir26) else set()
     new_b = sorted(after_b - before_b)
-    home = requests.get(admin + "/", auth=auth, timeout=5).text
+    home = requests.get(admin + "/home", auth=auth, timeout=5).text
     check("26 Back up now: a new file in backups/, listed as last backup",
           made == 303 and len(new_b) == 1 and f'<span id="last-backup"><span class="mono clip">{new_b[0]}</span>' in home, f"{made}, {new_b}")
     # A live deposit 35 m from a deleted one (uploads cannot make that pair: the second would match the first,
@@ -1365,7 +1366,7 @@ def main():
                                  " AND d.deleted_time IS NULL").fetchall()
     check("26 live deposit wins over a nearer deleted one: the upload changes the live row",
           near_live.get("new") == 1 and near_upd.get("changed") == 1 and live_rigs == [(7,)], f"{near_live} {near_upd} {live_rigs}")
-    pages = requests.get(admin + "/", auth=auth, timeout=5).text + requests.get(admin + "/deposits", auth=auth, timeout=5).text
+    pages = requests.get(admin + "/home", auth=auth, timeout=5).text + requests.get(admin + "/deposits", auth=auth, timeout=5).text
     check("26 admin pages never show the admin password", password not in pages)
     with sqlite3.connect(first_db) as conn:
         victims = [r[0] for r in conn.execute("SELECT id FROM deposit WHERE deleted_time IS NULL")]
@@ -1524,7 +1525,7 @@ def main():
     database.PATH, upload.UPLOAD_DATA_FILEPATH = saved_paths
 
     guesses = [requests.get(admin + "/", auth=("admin", f"guess-{i:04d}-xxxx"), timeout=5).status_code for i in range(9)]
-    locked = requests.get(admin + "/", auth=auth, timeout=5).status_code
+    locked = requests.get(admin + "/home", auth=auth, timeout=5).status_code
     check("26 10 wrong passwords: then 429 even with the right one", guesses == [401] * 9 and locked == 429,
           f"{guesses}, then {locked}")
     stop_server(proc26)
