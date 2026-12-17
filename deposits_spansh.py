@@ -49,6 +49,9 @@ KEY_DONE = 'spansh_done'            # JSON {system address: 'YYYY-MM-DD' of the 
 # The type as Spansh writes it, for the table cell: short enough not to push the name apart.
 SHORT = collections.OrderedDict((
     ('high metal content body', 'HMC'),
+    # Spansh says "world" for this one, the journal's own wording is "body" (seen 2026-12-17 on
+    # Calor A 1: the cell read "High metal content world" and pushed the name apart)
+    ('high metal content world', 'HMC'),
     ('metal rich body', 'Metal rich'),
     ('rocky ice body', 'Rocky ice'),
     ('rocky body', 'Rocky'),
@@ -192,7 +195,14 @@ def fill(session, address, bodies, now=None):
 
     types = {}
     for body in bodies:
-        body_id, sub_type = body.get('id64'), body.get('subType') or body.get('type')
+        # Spansh names the body `bodyId` - the same number the journal puts into
+        # `body.journal_id` (2.0.72; before this looked at `id64`, the 17-digit system address
+        # and body number combined, which matched no row and filled nothing at all).
+        body_id = body.get('bodyId')
+        if not isinstance(body_id, int):
+            body_id = body.get('id64')
+
+        sub_type = body.get('subType') or body.get('type')
         if isinstance(body_id, int) and sub_type:
             types[body_id] = short(sub_type)
 

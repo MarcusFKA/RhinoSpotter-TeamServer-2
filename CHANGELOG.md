@@ -1,3 +1,19 @@
+## 2.0.72
+
+- **Der Planetentyp kommt jetzt wirklich an.** `deposits_spansh.fill()` hat die Körper von Spansh
+  über `id64` zugeordnet – die 17-stellige Adresse aus System und Körpernummer. In `body.journal_id`
+  steht aber `bodyId`, die kleine Nummer aus dem Journal (14, 19, 23 …). Also traf keine Zeile, und
+  im Log stand bei jedem Lauf `8 system(s) asked, 0 planet type(s) filled`. Jetzt wird über
+  `bodyId` zugeordnet, `id64` bleibt als Rückfall. Die Anzeige war nie das Problem: `_body_block()`
+  zeigt den Typ als kleine graue Beschriftung neben dem Planetennamen, sobald er in der DB steht.
+- **`short()` kennt auch Spanshs Schreibweise „High metal content world"** – die kam bisher als
+  langer Text in die Zelle und drückte den Namen auseinander. Jetzt wie „High metal content body"
+  als `HMC`.
+- **Neue Suite `e2e/spansh_e2e.py` (10/10)**, ohne Spansh zu fragen: eine echte Antwort als
+  Fake-Opener. Sie prüft die Zuordnung über `bodyId`, dass ein Körper, den Spansh nicht nennt,
+  leer bleibt (kein erfundener Typ), die Kürzung, den 30-Tage-Merker, eine Antwort ohne Körper und
+  HTTP 502.
+
 ## 2.0.71
 
 - **Kein 502-Fenster mehr beim Update.** `update.bat` setzte den Merker `maintenance.on` erst
