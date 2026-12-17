@@ -8,7 +8,7 @@ stand-in web server that behaves like the IIS rule (a marker file redirects ever
 /health to the page), and asks it with urllib:
 
   1. no marker        -> / answers normally, /health answers normally
-  2. marker, no json  -> / shows the page with its general sentence, /health still answers
+  2. marker, no json  -> / and /login answer with the page, /health still answers
   3. marker + json    -> the page carries reason, started, until and by
   4. marker gone      -> / answers normally again
   5. a site copy in a folder of its own -> the marker goes there, not into the repo (2.0.67)
@@ -34,17 +34,21 @@ SITE = os.path.join(tempfile.gettempdir(), 'rhinospotter-site')
 
 
 class Site(http.server.SimpleHTTPRequestHandler):
-    """IIS' rule in small: a marker file next to the page redirects every path but /health."""
+    """IIS' rules in small (2.0.67): with the marker next to the page, every path except /health
+    and the page's own files is answered with the page itself - a rewrite, not a redirect."""
 
     def do_GET(self):
         root = self.directory
         path = self.path.split('?')[0]
-        # The page and its json are what the redirect leads to: they stay reachable.
-        free = path in ('/health', '/maintenance.html', '/maintenance.json')
+        # The page, its json and the marker stay reachable; /health stays honest.
+        free = path in ('/health', '/maintenance.html', '/maintenance.json', '/maintenance.on')
         if os.path.exists(os.path.join(root, MARKER)) and not free:
-            self.send_response(302)
-            self.send_header('Location', '/maintenance.html')
+            body = pathlib.Path(os.path.join(root, 'maintenance.html')).read_bytes()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
             self.end_headers()
+            self.wfile.write(body)
             return
 
         if self.path == '/health':
@@ -133,10 +137,11 @@ def main(folder=HERE, port=9081):
     # 2. marker, no json
     pathlib.Path(marker).write_text('probe\n', encoding='utf-8')
     os.rename(site_json, site_json + '.away')
-    status, location, _ = get('/')
-    check('marker: / is redirected', status in (301, 302, 303) and location == '/maintenance.html')
-    status, location, _ = get('/login?next=/deposits')
-    check('marker: every path is redirected', location == '/maintenance.html')
+    status, location, body = get('/')
+    check('marker: / answers with the page (rewrite, no redirect)',
+          status == 200 and not location and 'under maintenance' in body)
+    status, location, body = get('/login?next=/deposits')
+    check('marker: every path answers with the page', status == 200 and 'under maintenance' in body)
     status, _, body = get('/health')
     check('marker: /health stays free', status == 200 and 'ok' in body)
     status, _, body = get('/maintenance.html')

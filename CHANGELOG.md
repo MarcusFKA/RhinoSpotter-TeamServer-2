@@ -20,6 +20,20 @@
   Website-Root ist, dass die zwei Dateien also in den Website-Ordner kopiert werden müssen, und wie
   `MAINTENANCE_MARKER` gesetzt wird.
 
+**Die IIS-Regel, an der echten Website erprobt** (`D:\inetpub\rhino`, 2026-12-17):
+
+- **`{DOCUMENT_ROOT}\maintenance.on`** - ohne den Trennstrich feuert die Regel nie. Das war der
+  eigentliche Grund, warum trotz Merker nichts passierte.
+- **`Rewrite` statt `Redirect`**: Der Browser bleibt auf seiner Adresse und bekommt die Seite als
+  Antwort. Eine Weiterleitung auf `/maintenance.html` landet bei dieser Website im Backend und
+  antwortet `/login` - die Wartungsseite war damit unerreichbar.
+- **`ignoreCase="false"`** am Muster, **`maintenance\.(html|json|on)`** freigestellt (sonst loop),
+  **`/health`** über `{REQUEST_URI}` mit `negate="true"` frei (eine Überwachung soll nicht 502
+  sehen), **`^$`** braucht eine eigene Regel, und das Muster endet auf `.*` statt `.+`.
+- **Gemessen:** Merker an → `/`, `/login`, `/deposits`, `/submit` liefern die Wartungsseite,
+  `/health` antwortet `{"status":"ok"}`; Merker weg → alles sofort wieder normal. Der Aus-Zustand
+  kommt in derselben Sekunde, weil IIS für die nächste Anfrage die Regeln neu durchläuft.
+
 ## 2.0.66
 
 Alles aus der Sammelliste vom 2026-12-17 außer der Zweisprachigkeit, dazu die Wünsche zur

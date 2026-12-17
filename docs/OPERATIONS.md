@@ -446,21 +446,49 @@ beside it, and a marker file `maintenance.on` that switches it on.
    Empty fields are simply not shown. `until` drives the "back in about N minutes" line; the page
    reloads itself every 60 seconds and is gone as soon as the server answers again. The times are
    ISO 8601 and shown in the reader's own time zone.
-3. **The rule, before the proxy rule** - in `web.config` of that site:
+3. **The rules, before the proxy rule** - in the `web.config` of that site:
 
    ```xml
    <rule name="Maintenance" stopProcessing="true">
-     <match url="^(?!health$|maintenance\.html$|maintenance\.json$|favicon\.(ico|svg)$).*" />
+     <match url="^(?!maintenance\.(html|json|on)$|favicon\.(ico|svg)$).*" ignoreCase="false" />
      <conditions>
-       <add input="{DOCUMENT_ROOT}maintenance.on" matchType="IsFile" />
+       <add input="{DOCUMENT_ROOT}\maintenance.on" matchType="IsFile" />
+       <add input="{REQUEST_URI}" pattern="^/health/?$" negate="true" />
      </conditions>
-     <action type="Redirect" url="/maintenance.html" redirectType="Temporary" />
+     <action type="Rewrite" url="/maintenance.html" appendQueryString="false" />
+   </rule>
+
+   <rule name="Maintenance root" stopProcessing="true">
+     <match url="^$" />
+     <conditions>
+       <add input="{DOCUMENT_ROOT}\maintenance.on" matchType="IsFile" />
+     </conditions>
+     <action type="Rewrite" url="/maintenance.html" appendQueryString="false" />
    </rule>
    ```
 
-   No marker file = no redirect, everything runs as usual. `/health` stays free, otherwise a
-   monitoring check would call the server dead; the page and its json stay reachable, or the
-   redirect would loop.
+   No marker file = no rewrite, everything runs as usual. What each line is for, and the mistakes
+   that cost an afternoon (2.0.67, tried on a live IIS):
+
+   - **`{DOCUMENT_ROOT}\maintenance.on`** - IIS does not add the backslash itself; without it the
+     rule never fires.
+   - **`type="Rewrite"`, not `Redirect`** - the browser stays on the address it asked for and gets
+     the page as the answer. A redirect would send the visitor to `/maintenance.html`, and that
+     address then has to be served by IIS instead of the team server: under this site's setup it
+     ends at the backend and answers `/login`.
+   - **`matchType="IsFile"`** is checked on every request; the page is gone the moment the marker
+     is. A rewrite also lets IIS look at the whole rule set again for the *next* request, which is
+     why the site is normal again immediately - with a redirect the browser keeps its address.
+   - **`ignoreCase="false"`** - the regex is case sensitive, otherwise `/Login` (a case-insensitive
+     IIS lookup) could end up in the exclusion.
+   - **`maintenance\.(html|json|on)`** stay reachable, or the rewrite would loop; the page and its
+     json have to be readable.
+   - **`{REQUEST_URI}` `negate="true"` for `/health`** - the health check has to stay honest while
+     the server is away. IIS answers it with 502 then, which is what a monitor should see.
+   - **The second rule for `^$`** - the empty path of `/` does not match the pattern above, and a
+     `Rewrite` to the same address is not a second pass, so `/` needs its own rule (the regex ends
+     with `.*` for the same reason; `.+` failed on the empty path too).
+
 4. **`update.bat` / `update.sh` switch it on and off themselves** (2.0.66): `deposits_update.py`
    writes `maintenance.on` before it stops the server and removes it once `/health` answers again.
    A restart that goes wrong leaves the marker in place - then the page keeps telling every
