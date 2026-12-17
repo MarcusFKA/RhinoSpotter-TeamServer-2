@@ -25,6 +25,7 @@ import deposits_discord
 import deposits_log
 import deposits_orm
 import deposits_sharing
+import deposits_spansh
 import deposits_update
 import deposits_util
 
@@ -69,6 +70,10 @@ def _backups():
 
 # A Depleted mark this old is taken off: active again for everyone. As the plugin's
 # rs_core/yields.RETURN_DAYS.
+# Rigs a spot holds at most (RhinoSpotter's MAX_RIGS, GA-020: the seventh position does not
+# place). A higher count from an old plugin is stored as this, not refused (2.1.3).
+MAX_RIGS = deposits_orm.MAX_RIGS
+
 RETURN_DAYS = 40
 
 
@@ -124,6 +129,7 @@ async def _lifespan(_app):
     threading.Thread(target=_backups, name='backup', daemon=True).start()
     threading.Thread(target=_returns, name='returns', daemon=True).start()
     threading.Thread(target=_update_check, name='update-check', daemon=True).start()
+    deposits_spansh.start()
     deposits_admin.start()
 
     yield
@@ -283,7 +289,18 @@ def clean_entry(entry):
 
     for field, top in (('location', 999), ('rigs', 99)):
         if entry[field] is not None and not _integer(entry[field], top):
-            return None, f'{field} not an integer in 0..{top}'
+            # The range stays 0..99 so an old plugin's numbers still arrive; 7 to 99 is stored
+            # as MAX_RIGS below, over 99 is refused.
+            said = (f'rigs not an integer in 0..{top} (7 to 99 is stored as {MAX_RIGS})'
+                    if field == 'rigs' else f'{field} not an integer in 0..{top}')
+
+            return None, said
+
+    # A spot fits 6 rigs (RhinoSpotter MAX_RIGS): 7 to 99 is stored as 6 instead of refused
+    # (2.1.3). Over 99 is still refused, by the check above.
+    rigs = entry['rigs']
+    if rigs is not None:
+        rigs = min(rigs, MAX_RIGS)
 
     radius = entry.get('planet_radius')
     if radius is not None and (not _number(radius) or not 1 <= radius <= 1e8):
@@ -326,7 +343,7 @@ def clean_entry(entry):
         'body': entry['body'].strip(),
         'material': entry['material'].strip(),
         'location': entry['location'],
-        'rigs': entry['rigs'],
+        'rigs': rigs,
         'latitude': float(entry['latitude']),
         'longitude': float(entry['longitude']),
         'planet_radius': radius,
@@ -643,10 +660,9 @@ def lift_old_marks(now):
 
 def _tell_discord(session, commander, deposit, depleted):
     """A new find or a Depleted mark to the Discord webhooks of the spotter's groups
-    and the team server. Best effort: a webhook that fails never stops the upload."""
-    if not deposits_discord.switched_on(session):
-        return 0
-
+    and the team server. Best effort: a webhook that fails never stops the upload.
+    The webhook switch decides inside send_webhooks - not the main Discord switch: a webhook is a
+    plain POST and works without the login."""
     try:
         return deposits_discord.announce_find(session, commander, deposit, depleted)
     except Exception:

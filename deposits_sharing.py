@@ -408,32 +408,79 @@ def new_account(session, commander):
     return account
 
 
-def account_default(session, commander_id):
-    """The sharing default of a commander's account: 'team' when the main name says so, else the
-    most permissive one of its names - and 'private' when nobody said anything.
+# What a commander's account says about new finds (commander.sharing_default, 2.0.66):
+#   '' or 'private'  private, shared afterwards by hand (the rule: every find starts private)
+#   'team'           the whole team sees it at once
+#   'group:<id>'     that group sees it at once (the spotter may add more, never less)
+DEFAULT_PRIVATE = 'private'
 
-    A new deposit is private until somebody shares it (the user's rule: every find starts as a
-    private bookmark). Only an admin puts an account on 'team'.
-    """
-    Commander = deposits_orm.Commander
-    account_id = account_of(session, commander_id)
-    statement = (sqlalchemy.select(Commander.sharing_default, Commander.is_main)
-                 .where(Commander.account_id == account_id))
 
-    values = [value for value, _ in session.execute(statement).all()]
-    if 'team' in values:
+def parse_default(value):
+    """A stored or typed default -> 'private', 'team' or 'group:<id>' (None for anything else)."""
+    text = (value or '').strip().lower()
+    if text in ('', DEFAULT_PRIVATE):
+        return DEFAULT_PRIVATE
+    if text == 'team':
         return 'team'
+    if text.startswith('group:') and text[6:].isdigit():
+        return f'group:{int(text[6:])}'
 
-    return 'private'
+    return None
+
+
+def default_of(session, account_id):
+    """The account's own default: what its main name says (the one the commander sets on /me),
+    else the most permissive of its names, else private."""
+    Commander = deposits_orm.Commander
+    rows = session.execute(sqlalchemy.select(Commander.sharing_default, Commander.is_main)
+                           .where(Commander.account_id == account_id)).all()
+
+    for value, main in rows:
+        if main and value:
+            given = parse_default(value)
+            if given:
+                return given
+
+    for value, _ in rows:
+        if parse_default(value) == 'team':
+            return 'team'
+    for value, _ in rows:
+        if (parse_default(value) or '').startswith('group:'):
+            return parse_default(value)
+
+    return DEFAULT_PRIVATE
+
+
+def set_default(session, account_id, value, now=None):
+    """Write the default for the whole account: its main name carries it, the other names follow
+    (so nothing is left on the old setting). Returns the value as stored, or None if `value` is
+    not a default."""
+    given = parse_default(value)
+    if given is None:
+        return None
+
+    Commander = deposits_orm.Commander
+    for commander in session.scalars(sqlalchemy.select(Commander)
+                                    .where(Commander.account_id == account_id)).all():
+        commander.sharing_default = given if commander.is_main else None
+
+    return given
+
+
+def account_default(session, commander_id):
+    """The sharing default of a commander's account (default_of)."""
+    return default_of(session, account_of(session, commander_id))
 
 
 def apply_default(session, commander, deposit, now=None):
-    """A new deposit takes its account's default shares ('private' = the account only,
-    'team' = whole team)."""
+    """A new deposit takes its account's default shares: nothing (private), the whole team, or
+    one group. `deposit.sharing` is set by set_shares."""
     default = account_default(session, commander.id)
 
     if default == 'team':
         return set_shares(session, deposit, [('team', None)], now)
+    if default.startswith('group:'):
+        return set_shares(session, deposit, [('group', int(default[6:]))], now)
 
     deposit.sharing = 'private'
 

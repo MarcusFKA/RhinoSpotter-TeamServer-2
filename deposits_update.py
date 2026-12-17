@@ -23,7 +23,7 @@ import time
 import urllib.request
 import zipfile
 
-VERSION = '2.0.65'
+VERSION = '2.0.66'
 
 # Newest release tag of the server's last check (deposits_server._update_check).
 found = None
@@ -43,6 +43,13 @@ PID_FILE = os.environ.get('PID_FILE') or os.path.join(HERE, 'server.pid')
 
 KEEP = ('.env', '.venv', 'backups', 'logs', 'server.pid', 'server.log', '.git')
 TIMEOUT_S = 20
+
+# The maintenance page (2.0.66): IIS answers with maintenance.html while this marker file exists
+# next to it, and every path except /health is redirected there. `apply` sets it before the server
+# stops and removes it once /health answers again - a stop that goes wrong leaves it in place, and
+# the page then tells every visitor what is going on instead of IIS's 502.
+MAINTENANCE_MARKER = os.environ.get('MAINTENANCE_MARKER') or os.path.join(HERE, 'maintenance.on')
+MAINTENANCE_WAIT_S = 60
 
 # Windows GetExitCodeProcess value of a process that still runs.
 STILL_ACTIVE = 259
@@ -208,6 +215,49 @@ def _service_restart(name):
     return _nssm('start', name)
 
 
+def _maintenance_on():
+    """Set the marker, so the site shows the maintenance page while the server is away."""
+    try:
+        with open(MAINTENANCE_MARKER, 'w', encoding='utf-8') as file:
+            file.write(f'update {VERSION} at {time.strftime("%Y-%m-%d %H:%M:%S")}\n')
+    except OSError as exc:
+        print(f'Note: the maintenance page cannot be switched on ({exc.strerror}); '
+              f'the site shows IIS\'s error page while the server is away.')
+
+        return False
+
+    print('Maintenance page is on: the site says the server is updating.')
+
+    return True
+
+
+def _maintenance_off():
+    """Remove the marker: the site answers normally again."""
+    try:
+        os.remove(MAINTENANCE_MARKER)
+    except FileNotFoundError:
+        return
+
+    except OSError as exc:
+        print(f'Note: the maintenance page stays on ({exc.strerror}); '
+              f'delete {os.path.basename(MAINTENANCE_MARKER)} by hand.')
+
+        return
+
+    print('Maintenance page is off.')
+
+
+def _wait_health():
+    """Wait until /health answers again (a service needs a few seconds): True when it does."""
+    for _ in range(MAINTENANCE_WAIT_S):
+        if _answers():
+            return True
+
+        time.sleep(1)
+
+    return False
+
+
 def _stop():
     """End the server: the pid in server.pid, only while /health answers (a stale file after a
     crash can name another process). Returns 'stopped', 'not running', 'unsure' (pid alive, no
@@ -280,7 +330,9 @@ def _target(root, name):
         return None
 
     relative = parts[1]
-    kept = relative.split('/')[0] in KEEP or relative.startswith('ed_deposits.db')
+    kept = (relative.split('/')[0] in KEEP or relative.startswith('ed_deposits.db')
+            # The site's own maintenance settings stay as the admin wrote them (2.0.66).
+            or relative in ('maintenance.on', 'maintenance.json'))
     if kept or '\\' in relative or ':' in relative:
         return None
 
@@ -428,10 +480,12 @@ def main(argv):
               f'    nssm start {name}')
         return 1
 
+    _maintenance_off()      # a marker of an earlier, broken run must not hide the site now
     if found:
         name, auto = found
         print(f'Server runs as the service "{name}"'
               f'{"" if auto else " (not started at boot)"}: stopping it.')
+        _maintenance_on()
         ok, out = _service_stop(name)
         if not ok:
             print(f'Stopping the service failed: {out.strip()}\n'
@@ -445,20 +499,30 @@ def main(argv):
         code2, out = _service_restart(name)
         if code2 != 0:
             print(f'Files copied, but the service did not start ({code2}): {out.strip()}\n'
-                  f'Start it yourself: nssm start {name}; log in logs/.')
+                  f'Start it yourself: nssm start {name}; log in logs/. '
+                  f'The maintenance page stays on until then.')
             return 1
+
+        if _wait_health():
+            _maintenance_off()
+        else:
+            print(f'The service started, but /health does not answer yet: the maintenance page '
+                  f'stays on. Check logs/, then delete {os.path.basename(MAINTENANCE_MARKER)}.')
 
         print(f'Service "{name}" started again; log in logs/.')
         return code
 
+    _maintenance_on()
     state = _stop()
 
     if state == 'still running':
+        _maintenance_off()
         print('The server did not stop within 10 s; nothing changed. '
               'Stop it yourself, then run the update again.')
         return 1
 
     if state == 'unsure':
+        _maintenance_off()
         print('server.pid names a running process that does not answer /health; nothing changed. '
               'Stop the server yourself, or delete server.pid if that process is not the server, '
               'then run the update again.')
@@ -466,7 +530,14 @@ def main(argv):
 
     print('Server stopped.' if state == 'stopped' else 'Server was not running.')
 
-    return _install(tag, archive, state)
+    code = _install(tag, archive, state)
+    if _wait_health():
+        _maintenance_off()
+    else:
+        print(f'The server does not answer /health yet: the maintenance page stays on. '
+              f'Check logs/, then delete {os.path.basename(MAINTENANCE_MARKER)}.')
+
+    return code
 
 
 if __name__ == '__main__':

@@ -8,7 +8,7 @@ or a VPS.
 Python 3.13 or newer with SQLite 3.35 or newer (`python3 -c "import sqlite3; print(sqlite3.sqlite_version)"`).
 FastAPI, Uvicorn, SQLAlchemy.
 
-**Running it for real** (a VPS or a machine that stays on): [docs/BETRIEB.md](docs/BETRIEB.md) -
+**Running it for real** (a VPS or a machine that stays on): [docs/OPERATIONS.md](docs/OPERATIONS.md) -
 install, systemd / nssm, Caddy for https, backups, updates, what to do when it does not come up.
 
 ## What it does
@@ -35,7 +35,7 @@ the same upload protocol for the RhinoSpotter plugin, with logins, sharing and a
 - **An admin UI** on its own port (`127.0.0.1:9001`), meant to be put behind an https proxy so
   admins work from their own machines.
 - **Update check** in the Control room, and an `update.sh` / `update.bat` that installs a release;
-  a Windows service via nssm (see [docs/BETRIEB.md](docs/BETRIEB.md)).
+  a Windows service via nssm (see [docs/OPERATIONS.md](docs/OPERATIONS.md)).
 
 The plugin side is unchanged: each commander enters the server URL and their key in
 EDMC > File > Settings > RhinoSpotter.
@@ -53,8 +53,8 @@ EDMC > File > Settings > RhinoSpotter.
    A server without a screen (VPS, Pi): run `ssh -L 9001:127.0.0.1:9001 USER@SERVER` on your own
    PC, keep it open, and open the same address there.
 4. **Add your commanders.** Under Commanders type a name, pick what they may do and press
-   *Add and show key*. Send the key to that commander privately. With the admin page at an address
-   of its own the button is *Create one-time link*: send the link instead.
+   *Add and show the key*. Send the key to that commander privately - it is shown once, the
+   database keeps only a hash of it.
 5. **Make it reachable over https** (see [Reach it from the internet](#reach-it-from-the-internet)).
 6. **Each commander** enters the server URL and their key in
    EDMC > File > Settings > RhinoSpotter. That is all on their side.
@@ -71,16 +71,15 @@ deposits and commanders, newest upload, database size, backups, *Back up now*.
 
 ![Commanders](docs/admin-commanders.png)
 
-**Commanders**: *Invite a commander* on top, then one card per commander; *All*, *Admins*, *Users* and,
-while there are any, *Link not opened* filter the list.
+**Commanders**: *Invite a commander* on top, then one card per commander; *All*, *Admins* and
+*Users* filter the list.
 Only the main login can disable or delete an admin, or change a role.
 
 | Button | What happens |
 |---|---|
-| Create one-time link | New commander: *Full member*, or *Trial: upload only* (below). You get a one-time link (24 h, *Copy* button) to send; it is shown only then, and you never see the key. Opened in a browser it shows the key once, with `TEAM_URL` from `.env` also the server address, each with a *Copy* button, and is dead; the preview of a chat does not use it up. The card says LINK NOT OPENED until they open it. |
-| New link | While the link is not opened, or is too old: another one to the same key; the one before is dead. |
-| New key link... | Key lost, or seen by someone else: *New key...*, then *Replace the key* makes a new key and a link to it. The old key stops at once: the commander uploads and receives nothing until the new one is in their RhinoSpotter. Admins: main login only. |
-| Add and show key, show | In place of the links when the admin page is open on `127.0.0.1` / `localhost`, also through an SSH tunnel: nobody else could open a link made there, so you see the key and send it yourself. The log names who looked. |
+| Add and show the key | New commander: *Full member*, or *Trial: upload only* (below). The page then shows the key with a *Copy* button, once - the database keeps only a hash of it. Send it privately; with `TEAM_URL` from `.env` the same page names the server address. |
+| show | On a card: the key again, with *Copy*. Every look is in the log, with who looked. |
+| New key... | Key lost, or seen by someone else: *New key...*, then *Replace the key* makes a new key and shows it. The old key stops at once: the commander uploads and receives nothing until the new one is in their RhinoSpotter. Admins: main login only. |
 | Disable / Enable | Disable stops their key at once (uploads refused). Their deposits stay for the team. Enable brings the same key back. |
 | Make admin / Make user | An admin can get a login for this page (*Login link*, see below); uploads and downloads are the same. |
 | Delete... | Type the name to confirm. The key stops for good and the commander leaves the list. Their deposits stay, with their name. Adding the name again gives a new key. |
@@ -128,7 +127,7 @@ Your own commanders, deposits, admin logins and blacklist are replaced. Behind n
 - Only on the server machine by default (`ADMIN_HOST=127.0.0.1`, `ADMIN_PORT=9001`).
   From another PC at home: set `ADMIN_HOST` to the server's LAN address, or use an
   SSH tunnel: `ssh -L 9001:127.0.0.1:9001 pi@server`. For the team over the internet: a proxy
-  in front, `ADMIN_PROXY` and `ADMIN_TOTP` - [docs/BETRIEB.md](docs/BETRIEB.md).
+  in front, `ADMIN_PROXY` and `ADMIN_TOTP` - [docs/OPERATIONS.md](docs/OPERATIONS.md).
 - Plain http. **Never** forward the admin port through your router, or through an https proxy
   without the steps below.
 - No `ADMIN_PASSWORD` (or under 12 characters): the admin page is off, the server runs on.
@@ -153,7 +152,7 @@ Your own commanders, deposits, admin logins and blacklist are replaced. Behind n
 
 The admin page is meant to be reachable: in this fork the admins share the work (approvals,
 groups, webhooks), so they log in from their own machines. Put it behind https with
-`ADMIN_PROXY` and `ADMIN_TOTP`; `docs/BETRIEB.md` has nginx, Apache, Caddy and IIS (Windows
+`ADMIN_PROXY` and `ADMIN_TOTP`; `docs/OPERATIONS.md` has nginx, Apache, Caddy and IIS (Windows
 Server) step by step. The SSH tunnel stays as the quiet way in for yourself.
 
 1. Set `ADMIN_TOTP` (above). Without it the admin page stays off when `ADMIN_PROXY` is set.

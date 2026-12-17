@@ -135,6 +135,55 @@ def audit(session, action, account_id=None, actor=None, subject=None, commander_
     return None
 
 
+# --- how much ore is left (estimate) --------------------------------------
+#
+# The plugin's own estimate (RhinoSpotter rs_core/deposit.py, read 2026-12-17):
+#     t = rig positions x t per position x share left
+# with TONS_PER_RIG 110-175 t, scaled by density (High 1, Medium 2, Low 3), and a share left that
+# falls with what the spotter measured: High 0.566-1.0, Medium 0.267-0.680, Low 0-0.356,
+# Depleted 0. The same numbers here, so both sides show the same range; nothing is stored.
+TONS_PER_RIG = (110, 175)
+DENSITY_FACTOR = {'high': 1, 'medium': 2, 'low': 3}
+SHARE_LEFT = {'high': (0.566, 1.0), 'medium': (0.267, 0.680), 'low': (0.0, 0.356),
+              'depleted': (0.0, 0.0)}
+
+
+def tons_left(rigs, amount, density):
+    """(low, high) tonnes a spot may still hold, rounded to 10 t, or None when nothing is known
+    (no rigs, or no amount). An unknown density gives the widest range (High's lowest to Low's
+    highest)."""
+    if not rigs or rigs <= 0:
+        return None
+
+    share = SHARE_LEFT.get((amount or '').strip().lower())
+    if share is None:
+        return None
+
+    factor = DENSITY_FACTOR.get((density or '').strip().lower())
+    per_rig = (TONS_PER_RIG[0] * factor, TONS_PER_RIG[1] * factor) if factor else TONS_PER_RIG
+
+    low = round(rigs * per_rig[0] * share[0] / 10) * 10
+    high = round(rigs * per_rig[1] * share[1] / 10) * 10
+
+    return low, high
+
+
+def describe_tons(rigs, amount, density):
+    """The range as one line for a table cell: '250-700 t', 'up to 750 t', 'depleted', or ''
+    when nothing is known. A thin space keeps the numbers together."""
+    tons = tons_left(rigs, amount, density)
+    if tons is None:
+        return ''
+
+    low, high = tons
+    if low <= 0 and high <= 0:
+        return 'depleted'
+    if low <= 0:
+        return f'up to {high:,} t'.replace(',', '\u2009')
+
+    return f'{low:,}-{high:,} t'.replace(',', '\u2009')
+
+
 def short_client(client):
     """The visitor's address as the log keeps it: an IPv4 address without its last part, an
     IPv6 address cut to its /64."""

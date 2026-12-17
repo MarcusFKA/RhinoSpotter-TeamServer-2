@@ -1,6 +1,6 @@
 # Migration guide
 
-How to bring a running team server to the newest release (2.0.49) without
+How to bring a running team server to the newest release (2.0.66) without
 losing deposits, commanders or keys.
 
 Commanders change nothing in RhinoSpotter. Their keys, upload tokens and team
@@ -8,7 +8,7 @@ downloads keep working across every step below.
 
 ## Which version do I run?
 
-The admin page footer shows the version (`version 2.0.49`), and the server log
+The admin page footer shows the version (`version 2.0.66`), and the server log
 says `update check: … is current`.
 
 - **2.0.0 or newer** (this fork): update the files, `upgrade` runs on its own.
@@ -32,6 +32,7 @@ older one. There is no need to stop at a version in between.
 
 | Release | Database change | Done by |
 |---|---|---|
+| 2.0.12 | `body.planet_class` (the planet type, filled from Spansh in the background) | `upgrade` |
 | 2.0.11 | `account.totp_secret`, `account.totp_last`, `account.recovery_codes` | `upgrade` |
 | 2.0.10 | `blacklist` table | `upgrade` |
 | 2.0.9 | `account.discord_id` | `upgrade` |

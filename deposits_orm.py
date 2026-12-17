@@ -20,6 +20,7 @@ import deposits_config
 
 # DEPOSITS_DB overrides the db path (E2E runs, a second server).
 _DEFAULT_DB = os.path.join(os.path.dirname(__file__), 'ed_deposits.db')
+DB_FILEPATH_DEFAULT = _DEFAULT_DB
 DB_FILEPATH = deposits_config.get('DEPOSITS_DB', _DEFAULT_DB)
 
 ### SQLALCHEMY SETUP ###
@@ -71,6 +72,10 @@ class Body(Declarative_Base):
 
     # Journal BodyID (upload key body_id), 0..MAX_BODY_ID; None until an upload carries it.
     journal_id:     Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    # Planet type as Spansh names it (Rocky, Icy, High metal content body, ...), filled by the
+    # team server itself (deposits_spansh, DB 2.0.12). None: not looked up yet.
+    planet_class:   Mapped[str | None] = mapped_column(String(60), nullable=True)
 
     def __repr__(self):
         return f'<{self.__class__.__name__} "{self.name}">'
@@ -305,6 +310,10 @@ AUDIT_TRIGGERS = (
 )
 
 
+# Their names, for a reader that has to tell them from a trigger it does not know.
+AUDIT_TRIGGER_NAMES = ('audit_no_update', 'audit_no_delete')
+
+
 def make_audit_triggers(connection):
     """The append-only triggers of the audit log (safe on a database that has them)."""
     for statement in AUDIT_TRIGGERS:
@@ -507,11 +516,16 @@ class Setting(Declarative_Base):
 
 # Release that last changed the schema: setting 'db_version', written by create_tables() and
 # upgrade. A db without it is from before 1.5.0.
-DB_VERSION = '2.0.11'
+DB_VERSION = '2.0.12'
+
+# Rigs a spot holds at most (RhinoSpotter's MAX_RIGS). A stored row above it is capped by
+# `upgrade`, and the server does not start until then (2.1.3).
+MAX_RIGS = 6
 
 # Columns added after the first release of this example: (table, column, SQL type).
 # upgrade() adds them.
-ADDED_COLUMNS = (('commander', 'sharing_default', 'VARCHAR(10)'),
+ADDED_COLUMNS = (('body', 'planet_class', 'VARCHAR(60)'),
+                 ('commander', 'sharing_default', 'VARCHAR(10)'),
                  ('deposit', 'sharing', 'VARCHAR(10)'),
                  ('commander', 'account_id', 'INTEGER REFERENCES account(id)'),
                  ('commander', 'is_main', 'BOOLEAN'),
@@ -646,6 +660,15 @@ def pending_upgrade():
     version = db_version(engine)
     if version != DB_VERSION:
         todo.append(f'db_version {version or "before 1.5.0"} -> {DB_VERSION}')
+
+    if 'deposit' in tables:
+        with engine.connect() as conn:
+            over = conn.execute(sqlalchemy.text(
+                'SELECT count(*) FROM deposit WHERE rigs > :top'),
+                {'top': MAX_RIGS}).scalar()
+
+        if over:
+            todo.append(f'cap {over} deposits to {MAX_RIGS} rigs')
 
     return todo
 

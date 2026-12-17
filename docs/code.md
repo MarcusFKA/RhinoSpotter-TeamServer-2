@@ -95,8 +95,6 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_b64(data)` | base64url without padding |
 | `add_commander(session, name, ...)` | new commander with a 64-hex key; a deleted one comes back with a new key |
 | `new_key(session, commander)` | another access key; the old one, its upload token and an unused key link end |
-| `drop_key_link(session, commander)`, `unopened_links(session)` | end an unused key link; {commander id: end} of all of them |
-| `make_key_link(session, commander, now)`, `key_link(session, token, now)` | one-time link to the access key, `KEY_LINK_H` hours: setting `key_link_<commander id>` holds the token's sha256 and the end |
 | `delete_commander(session, commander, now)` | key replaced, tokens removed, hidden; deposits keep the name |
 | `on_trial(commander, now)` | True while the commander may upload but not download |
 | `trial_end(until)` | text: `when you allow it` / `from <date> UTC` |
@@ -138,15 +136,13 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_crew_page(here_only, box, role)` | the commanders page with a box on top: the invite form, or the answer to a button |
 | `_invite_box(here_only, name, error)` | form for a new commander: name, `rights` (`full` / `trial`), `trial` |
 | `_here_only(request)` | admin page open under 127.0.0.1 / localhost: a link made there opens for nobody else |
-| `_hand_over(request, session, commander, note)` | box with a new one-time link to the key; with `_here_only` the key itself |
+| `_hand_over(request, session, commander, note)` | box with the new commander's access key, shown once with a copy button |
 | `_role_filter(commanders, waiting, role)` | links All / Admins / Users / Link not opened |
 | `find(q, commander, state, since, medal)` | GET /deposits: search, grouped by system |
 | `add_commander(name, trial, rights)` | POST /commanders: add, hand over the key. `rights` `full` ignores `trial` (the form sends it anyway); `trial` without a date: 400; without `rights` `trial` counts |
 | `show_key(id)` | POST /commanders/{id}/key: folded *New key...*; with `_here_only` also the key; an admin's only for the main login |
 | `new_link(id)` | POST /commanders/{id}/link: another link to the same key while nobody opened the last one |
-| `new_key(id, old)` | POST /commanders/{id}/new-key: another key and a one-time link to it, the old one and its upload token end; `old` = first 8 characters of the key to replace, so a double click or a reload makes no second one |
-| `key_page(token)`, `use_key_link(token)` | GET / POST /key/{token}: page behind the link, needs no session. GET shows no key; its script sends the POST, which uses the link up and shows the key. A chat preview runs no script |
-| `_once(who, more)` | the warning above every new one-time link |
+| `new_key(id, old)` | POST /commanders/{id}/new-key: another key, shown once, the old one and its upload token end; `old` = first 8 characters of the key to replace, so a double click or a reload makes no second one |
 | `_copy(text)` | a key or link with a copy button; the scripts are allowed by hash in the CSP |
 | `set_active(id, active)` | POST /commanders/{id}/active: disable or enable |
 | `set_role(id, role)` | POST /commanders/{id}/role; main login only. To user: the admin login is removed |
@@ -192,16 +188,15 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 
 ## deposits_migration
 
-A database someone sends by a one-time link made on the control room (main login), kept as `migration/upload-<UTC>.db`
-beside the db. Never loaded by the server. One link at a time: `setting` `migration_link`, sha256 and end. `guard`
-reads a body over 16 KB (up to 50 MB) only for a valid link, one upload at a time. Checked: SQLite `quick_check`, tables `commander` and
-`deposit`, no triggers or views.
+A database uploaded from another team server on the control room (`POST /migration`, main login
+only; 2.0.66 - the one-time upload link is gone), kept as `migration/upload-<UTC>.db` beside the
+db. Never loaded by the server. `guard` reads a body over 16 KB (up to 50 MB) only for that path,
+one upload at a time. Checked: SQLite `quick_check`, tables `commander` and `deposit`, no views
+and no trigger besides the audit's own two (`deposits_orm.AUDIT_TRIGGER_NAMES`).
 
 | Function | What it does |
 |---|---|
-| `make_link()` | token of a new link, 24 h; an older one ends |
-| `is_open(token)` | link valid |
-| `receive(token, source)` | file checked and stored, link used up; `ValueError` for a wrong file |
+| `receive_file(source)` | file checked and stored; (name, commanders, deposits); `ValueError` for a wrong file |
 | `files()` | databases received, newest first |
 
 

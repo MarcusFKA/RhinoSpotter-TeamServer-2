@@ -1,9 +1,11 @@
-"""A database sent by someone else: one-time upload link, check of the file, folder migration/
-beside the db. The server never loads the file; that stays a step of the server admin.
+"""A database uploaded here from another team server: the file is checked and kept in the folder
+migration/ beside the db. The server never loads the file; that stays a step of the server admin.
+
+2.0.66: the one-time upload link is gone - the main admin uploads the file on the control room
+(`POST /migration`). Only the main login can do that, and the file is read for its counts only.
 """
 import contextlib
 import datetime
-import hashlib
 import os
 import pathlib
 import secrets
@@ -16,11 +18,6 @@ import deposits_util
 # Bytes of an uploaded database; 2,500 deposits are about 1 MB.
 MAX_FILE = 50 * 1024 * 1024
 
-LINK_H = 24
-
-# setting: '<sha256 of the token> <valid until, naive UTC ISO>'. One link at a time.
-LINK = 'migration_link'
-
 FOLDER = os.path.join(os.path.dirname(os.path.abspath(deposits_orm.DB_FILEPATH)), 'migration')
 
 
@@ -28,36 +25,10 @@ def _now():
     return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 
 
-def make_link():
-    """Token of a new upload link; an older one ends."""
-    token = secrets.token_urlsafe(32)
-    until = _now() + datetime.timedelta(hours=LINK_H)
-    value = f'{hashlib.sha256(token.encode()).hexdigest()} {until.isoformat(timespec="seconds")}'
-
-    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
-        session.merge(deposits_orm.Setting(name=LINK, value=value))
-        session.commit()
-
-    return token
-
-
-def _valid(session, token):
-    """The setting row `token` opens, or None."""
-    row = session.get(deposits_orm.Setting, LINK)
-    if row is None:
-        return None
-
-    wanted, until = row.value.split()
-    given = hashlib.sha256(token.encode()).hexdigest()
-    if not secrets.compare_digest(wanted, given) or _now().isoformat() > until:
-        return None
-
-    return row
-
-
-def is_open(token):
-    with deposits_orm.SessionFactory() as session:
-        return _valid(session, token) is not None
+def _drop(path):
+    """Remove a half-written file; never its directory."""
+    with contextlib.suppress(OSError):
+        os.remove(path)
 
 
 def _counts(path):
@@ -68,8 +39,11 @@ def _counts(path):
     try:
         with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
             conn.execute('PRAGMA trusted_schema = OFF')
-            # The server makes neither; they would run on the upgrade.
-            statement = "SELECT count(*) FROM sqlite_master WHERE type IN ('trigger', 'view')"
+            # Its own audit triggers are fine (2.0.66: every database of 2.0+ has them, so the old
+            # check refused every real file). Anything else could run on the upgrade.
+            known = ', '.join(f"'{name}'" for name in deposits_orm.AUDIT_TRIGGER_NAMES)
+            statement = ("SELECT count(*) FROM sqlite_master WHERE type = 'view' "
+                         f"OR (type = 'trigger' AND name NOT IN ({known}))")
             if conn.execute(statement).fetchone()[0]:
                 raise ValueError('triggers or views')
 
@@ -88,9 +62,10 @@ def _counts(path):
     return commanders, deposits
 
 
-def receive(token, source):
-    """Store the open file `source` in FOLDER: (file name, commanders, deposits). The link is used
-    up only by success; None when it is no longer valid. Raises ValueError for a wrong file.
+def receive_file(source):
+    """Store the open file `source` in FOLDER: (file name, commanders, deposits). Raises
+    ValueError for a file that is no team server database. 2.0.66: the upload form on the control
+    room sends the file straight here - the one-time link is gone.
     Details: docs/code.md#deposits_migration
     """
     # The file holds every access key; modes ignored on Windows.
@@ -105,18 +80,14 @@ def receive(token, source):
 
         commanders, deposits = _counts(part)
 
-        with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
-            row = _valid(session, token)
-            if row is None:
-                return None
-
-            name = f'upload-{_now():%Y%m%d-%H%M%S}.db'
-            os.replace(part, os.path.join(FOLDER, name))
-            session.delete(row)
-            session.commit()
-    finally:
-        if os.path.exists(part):
-            os.remove(part)
+        name = f'upload-{_now():%Y%m%d-%H%M%S}.db'
+        os.replace(part, os.path.join(FOLDER, name))
+    except ValueError:
+        _drop(part)
+        raise
+    except Exception:
+        _drop(part)
+        raise
 
     return name, commanders, deposits
 

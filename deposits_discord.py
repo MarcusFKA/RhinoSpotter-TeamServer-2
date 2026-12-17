@@ -53,6 +53,8 @@ KEY_REDIRECT_URI = 'discord_redirect_uri'
 KEY_GROUP_ID = 'discord_group_id'                # optional: put new members into this group
 KEY_BOT_TOKEN = 'discord_bot_token'              # encrypted, for reading the guild's name
 KEY_SWITCH = 'discord_on'                        # the main admin's on/off switch
+KEY_WEBHOOKS = 'discord_webhooks_on'             # webhook messages, their own switch (2.0.66)
+KEY_DIGEST = 'discord_digest_on'                 # the daily summary, its own switch (2.0.66)
 
 # OAuth2 scopes: who is it, and which roles do they have in the guild.
 SCOPES = ('identify', 'guilds.members.read')
@@ -196,16 +198,55 @@ def switch(session, on):
     _set(session, KEY_SWITCH, 'on' if on else 'off')
 
 
+def webhooks_on(session):
+    """Whether webhook messages go out (a find, a Depleted mark, a new member). Absent means on,
+    like the main switch: an installation set up before these switches existed keeps working.
+    A webhook is a plain POST to its URL - no bot, no app, no guild - so this works with the
+    Discord login switched off."""
+    return (_get(session, KEY_WEBHOOKS) or 'on') != 'off'
+
+
+def set_webhooks(session, on):
+    """Turn the webhook messages on or off. The webhooks themselves stay; they just go quiet."""
+    _set(session, KEY_WEBHOOKS, 'on' if on else 'off')
+
+
+def digest_on(session):
+    """Whether the daily summary goes out (absent means on, like webhooks_on)."""
+    return (_get(session, KEY_DIGEST) or 'on') != 'off'
+
+
+def set_digest(session, on):
+    """Turn the daily summary on or off. Nothing else changes."""
+    _set(session, KEY_DIGEST, 'on' if on else 'off')
+
+
 def enabled(session):
     """Whether the Discord login can be offered: the switch is on, and there is a client id and
     secret, a guild and at least one role. A half-filled configuration keeps the login off
-    instead of failing on click."""
+    instead of failing on click. Webhook messages and the daily summary do NOT need this - they
+    have their own switches (webhooks_on, digest_on) and no login."""
     if not switched_on(session):
         return False
 
     row = settings(session, with_secret=True)
 
     return bool(row['client_id'] and row['client_secret'] and row['guild_id'] and row['role_ids'])
+
+
+def tie_ready(session):
+    """Whether an account can be tied to a Discord login: app (client id and secret), guild and
+    the role gate. The main switch is NOT asked (2.0.66): tying is something one commander does
+    for their own account, and it works while the Discord login itself is off. The role list is
+    part of it because the tie runs the same check - without roles, a tie would say nothing."""
+    row = settings(session, with_secret=True)
+
+    return bool(row['client_id'] and row['client_secret'] and row['guild_id'] and row['role_ids'])
+
+
+def tie_missing(session):
+    """What a tie still needs, in words (tie_ready)."""
+    return missing(session)
 
 
 def missing(session):
@@ -266,18 +307,22 @@ def _json(text):
         return {'raw': text[:300]}
 
 
-def authorize_url(row, state):
-    """Where the browser goes to log in with Discord."""
-    query = urllib.parse.urlencode({
-        'client_id': row['client_id'],
-        'response_type': 'code',
-        'scope': ' '.join(SCOPES),
-        'redirect_uri': row['redirect_uri'] or '',
-        'state': state,
-        'prompt': 'consent',
-    })
+def authorize_url(row, state, consent=False):
+    """Where the browser goes to log in with Discord.
 
-    return f'{API_BASE}/oauth2/authorize?{query}'
+    `prompt=consent` makes Discord show its "authorize" page again on every login - the reason
+    the page asked for permission each time (2.0.66). It is only needed once, when a new scope
+    was added; without it Discord remembers the answer and sends the browser straight back.
+    """
+    query = {'client_id': row['client_id'],
+             'response_type': 'code',
+             'scope': ' '.join(SCOPES),
+             'redirect_uri': row['redirect_uri'] or '',
+             'state': state}
+    if consent:
+        query['prompt'] = 'consent'
+
+    return f'{API_BASE}/oauth2/authorize?{urllib.parse.urlencode(query)}'
 
 
 def exchange_code(row, code):
@@ -802,9 +847,10 @@ def send_webhooks(session, group_id, kind, text, quiet=QUIET_S):
     Called from the server inside WRITE_LOCK (a webhook answers in a second, and Discord
     throttles the URL, so a burst cannot run away), so it only writes, never waits for much.
     A webhook that fails is logged and skipped: a deposit is stored whether Discord answers or not.
-    With the switch off nothing goes out; the webhooks stay as they are.
+    Its own switch decides (webhooks_on): a webhook needs no bot and no login, so it also runs
+    while the Discord integration is off. With it off nothing goes out; the webhooks stay.
     """
-    if not switched_on(session):
+    if not webhooks_on(session):
         return 0
 
     hooks = [hook for hook in webhooks(session, group_id) if getattr(hook, kind, False)]
@@ -1008,9 +1054,10 @@ def digest_due(session, now=None):
 
     Due when it is past the digest's local time (18:00 unless an admin picked another) and that
     date has no digest yet. A digest the server missed while it was off is not sent later: a find
-    two days old is no news. With the switch off nothing is due.
+    two days old is no news. Its own switch decides (digest_on), not the main one: a summary is
+    a plain webhook POST and needs no login.
     """
-    if not switched_on(session):
+    if not digest_on(session):
         return None
 
     local = (now or _now()).replace(tzinfo=datetime.timezone.utc).astimezone(DIGEST_TZ)

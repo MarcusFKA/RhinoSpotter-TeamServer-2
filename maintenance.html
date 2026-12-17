@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="60">
+<title>RhinoSpotter: maintenance</title>
+<link rel="icon" href="/favicon.ico">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    padding: 24px; background: #12161c; color: #dfe6ef;
+    font: 16px/1.55 "Segoe UI", system-ui, -apple-system, sans-serif;
+  }
+  main {
+    width: 100%; max-width: 560px; padding: 28px 28px 24px; background: #1a2029;
+    border: 1px solid #2a323d; border-radius: 10px;
+  }
+  h1 { margin: 0 0 6px; font-size: 22px; font-weight: 600; }
+  .lead { margin: 0 0 20px; color: #9fb0c4; }
+  dl { display: grid; grid-template-columns: 130px 1fr; gap: 8px 16px; margin: 0 0 20px; }
+  dt { color: #7f92a8; }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 14px; }
+  .hint { margin: 0 0 18px; padding: 10px 12px; background: #232b36; border-radius: 6px;
+          color: #9fb0c4; font-size: 14px; }
+  button {
+    padding: 9px 16px; border: 1px solid #2f6fb5; border-radius: 6px; background: #2f6fb5;
+    color: #fff; font: inherit; font-weight: 600; cursor: pointer;
+  }
+  button:hover { background: #3a82d0; }
+  footer { margin-top: 18px; color: #6d7f94; font-size: 13px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>RhinoSpotter is under maintenance</h1>
+  <p class="lead">The team server is being updated. It is back in a moment; nothing you uploaded
+    is lost.</p>
+
+  <dl id="details" hidden>
+    <dt>Reason</dt><dd id="reason"></dd>
+    <dt>Started</dt><dd id="started"></dd>
+    <dt>Back at</dt><dd id="until"></dd>
+    <dt>Done by</dt><dd id="by"></dd>
+  </dl>
+
+  <p class="hint" id="hint" hidden></p>
+  <p class="hint" id="nothing" hidden>No details were given. The page reloads itself every
+    minute and disappears as soon as the server is back.</p>
+
+  <button type="button" onclick="location.reload()">Reload now</button>
+  <footer>This page comes from the web server, not from the team server, so it is still there
+    while the team server is away.</footer>
+</main>
+<script>
+  // maintenance.json beside this page: {"reason": …, "started": …, "until": …, "by": …}.
+  // Missing or broken: the page stays general. Times are ISO 8601 and shown in the reader's own
+  // time zone; a countdown replaces "back at" while it is in the future.
+  (function () {
+    var until = null;
+    function show(id, text) {
+      var el = document.getElementById(id);
+      if (text) { el.textContent = text; } else { el.hidden = true; }
+    }
+    function when(value) {
+      var date = new Date(value);
+      return isNaN(date) ? value : date.toLocaleString();
+    }
+    function tick() {
+      if (!until) { return; }
+      var left = until - new Date();
+      if (left <= 0) {
+        show('hint', 'Should be back already: reload once more in a moment.');
+      } else {
+        var minutes = Math.ceil(left / 60000);
+        show('hint', 'Back in about ' + minutes + (minutes === 1 ? ' minute.' : ' minutes.'));
+      }
+    }
+    fetch('maintenance.json', {cache: 'no-store'})
+      .then(function (answer) { return answer.ok ? answer.json() : null; })
+      .then(function (data) {
+        if (!data) { document.getElementById('nothing').hidden = false; return; }
+        var any = false;
+        ['reason', 'by'].forEach(function (key) {
+          if (data[key]) { show(key, String(data[key])); any = true; }
+        });
+        if (data.started) { show('started', when(data.started)); any = true; }
+        if (data.until) {
+          show('until', when(data.until));
+          var date = new Date(data.until);
+          if (!isNaN(date)) { until = date; }
+          any = true;
+        }
+        document.getElementById('details').hidden = !any;
+        document.getElementById('nothing').hidden = any;
+        tick();
+      })
+      .catch(function () { document.getElementById('nothing').hidden = false; });
+    setInterval(tick, 15000);
+  })();
+</script>
+</body>
+</html>

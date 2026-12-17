@@ -7,6 +7,7 @@ an https proxy named in ADMIN_PROXY, with ADMIN_TOTP.
 """
 import asyncio
 import base64
+import collections
 import contextvars
 import datetime
 import hashlib
@@ -80,6 +81,11 @@ _SHARE_SESSION = contextvars.ContextVar('share_session', default=None)
 _SHARE_MINE = contextvars.ContextVar('share_mine', default=None)
 _SHARE_GROUPS = contextvars.ContextVar('share_groups', default=None)
 _SHARE_OTHERS = contextvars.ContextVar('share_others', default=None)
+# The table's sort of this request: key ('material', 'location', ...), 'asc'/'desc', and the
+# search to keep in the heading links (read-only, one request).
+_SORT = contextvars.ContextVar('spot_sort', default='')
+_DIR = contextvars.ContextVar('spot_dir', default='asc')
+_SORT_PARAMS = contextvars.ContextVar('spot_sort_params', default=None)
 
 # One database upload at a time: each may take MAX_FILE in /tmp (memory on some systems) and on disk.
 _upload_slot = asyncio.Lock()
@@ -94,7 +100,6 @@ document.currentScript.previousElementSibling.querySelector('.copy').addEventLis
 """
 
 # Key link: a browser uses it up on opening; the preview of a chat runs no script and does not.
-OPEN_JS = 'document.forms[0].submit();'
 
 
 def _script_hash(script):
@@ -111,7 +116,7 @@ HEADERS = {
     # img-src 'self': the tab icon is an image, and default-src 'none' alone kept the browser
     # from showing it (2.0.52). 'self' only: no picture from anywhere else.
     'Content-Security-Policy': ("default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; "
-                                f"script-src {_script_hash(COPY_JS)} {_script_hash(OPEN_JS)}; "
+                                f"script-src {_script_hash(COPY_JS)}; "
                                 "form-action 'self'; frame-ancestors 'none'"),
 }
 
@@ -214,11 +219,30 @@ b.gold { color: #f5c542; } b.silver { color: #c4ccd6; } b.bronze { color: #cd7f3
 .sys summary > b { flex: 0 0 240px; overflow-wrap: anywhere; }
 /* No medal: its 20px and the gap stay free. */
 .sys summary > b + .mono { margin-left: 32px; }
-.scroll { overflow-x: auto; padding: 0 16px 12px 36px; }
-/* SPOT_COLUMNS and 82px for Delete: no sideways scrolling in a window of 1440px. */
-.spots { table-layout: fixed; min-width: 1105px; font-size: 13px; } .spots td { overflow-wrap: anywhere; }
+.scroll { padding: 0 16px 12px 36px; }
+/* No sideways scrolling (2.0.66): the table takes the width it has and long cells wrap. The
+   columns still keep their share, so a body's name is as wide as it was. */
+.spots { table-layout: fixed; font-size: 13px; }
+.spots td, .spots th { overflow-wrap: anywhere; }
 .spots th, .spots td { padding-right: 10px; }
-.spots .mono, .spots button { white-space: nowrap; }
+.spots button { white-space: nowrap; }
+/* A fold inside a fold: the body of a system. */
+.body summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px;
+  padding: 8px 16px 8px 4px; cursor: pointer; list-style: none;
+  border-top: 1px dashed var(--line); }
+.body summary::-webkit-details-marker { display: none; }
+.body summary::before { content: "\\25B8"; font-family: var(--mono); color: var(--dim); }
+.body[open] summary::before { content: "\\25BE"; color: var(--accent); }
+.body summary > b { flex: 0 0 200px; overflow-wrap: anywhere; }
+.body .scroll { padding-left: 20px; }
+/* Sharing with several at once: a ticked box per group and commander (2.0.66). */
+.ticks { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; margin-top: 4px; }
+.ticks label.tick { display: flex; gap: 4px; align-items: center; white-space: nowrap; }
+.ticks button { margin-left: 4px; }
+/* Sortable column heads (server side, ?sort=...&dir=...). */
+.spots th a { color: inherit; text-decoration: none; }
+.spots th a:hover { color: var(--accent); }
+.spots th .arrow { color: var(--accent); }
 table { border-collapse: collapse; width: 100%; }
 th, td { padding: 6px 12px 6px 0; text-align: left; border-bottom: 1px solid var(--line); }
 th { font-size: 11px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase;
@@ -375,12 +399,9 @@ def _text(message, status):
 
 
 def _is_upload(request):
-    """Whether the request sends a file to a valid upload link: only then a large body is read,
-    and the link alone is enough (curl sends no Origin)."""
-    path = request.scope['path']
-
-    return (request.method == 'POST' and path.startswith('/migrate/')
-            and deposits_migration.is_open(path[len('/migrate/'):]))
+    """Whether the request sends a database to /migration: only then a large body is read
+    (2.0.66 - a plain form on the control room instead of the one-time upload link)."""
+    return request.method == 'POST' and request.scope['path'] == '/migration'
 
 
 def _refusal(request, upload):
@@ -431,7 +452,7 @@ async def guard(request, call_next):
             request.state.form = await request.form()
         except Exception:                       # a broken body: the view answers it
             request.state.form = {}
-    links = ('/key/', '/migrate/')
+    links = ()     # no one-time links any more (2.0.66)
     # /join: registration without a session (it makes an account that waits for approval).
     # /discord/login and its callback: a visitor without a session comes in that way.
     # /discord/start: the page right after a Discord login. The browser that comes back has the
@@ -573,8 +594,26 @@ def _nav(admin=True):
     if not admin:
         return NAV_COMMANDER
 
-    return tuple((href, label) for href, label in NAV
-                 if _allowed(NAV_NEEDS.get(href, NEEDS_ADMIN)))
+    links = tuple((href, label) for href, label in NAV
+                  if _allowed(NAV_NEEDS.get(href, NEEDS_ADMIN)))
+
+    return _marked_off(links)
+
+
+def _marked_off(links):
+    """The side bar with `(off)` behind Discord while its integration is switched off, so the way
+    back to the switch stays visible (2.0.66)."""
+    import deposits_discord
+
+    try:
+        with deposits_orm.SessionFactory() as session:
+            if deposits_discord.switched_on(session):
+                return links
+    except Exception:
+        return links
+
+    return tuple((href, label + ' (off)' if href == '/discord' else label)
+                 for href, label in links)
 
 
 def _who_box():
@@ -735,8 +774,6 @@ def _commander_card(c, spotted, now, login, link_end, here_only):
 
     if not on:
         badge = ('DISABLED', ' off')
-    elif link_end:
-        badge = ('LINK NOT OPENED' if now <= link_end else 'LINK EXPIRED', ' off')
     elif trial:
         badge = ('TRIAL', ' trial')
     else:
@@ -762,9 +799,6 @@ def _commander_card(c, spotted, now, login, link_end, here_only):
     state = f'<div class="dim">{_login_state(login, now)}</div>' if is_admin else ''
 
     waiting = ''
-    if link_end and now <= link_end:
-        hours = math.ceil((link_end - now).total_seconds() / 3600)
-        waiting = f'<div class="dim">one-time link valid for {hours} h</div>'
 
     link = ''
 
@@ -777,15 +811,10 @@ def _commander_card(c, spotted, now, login, link_end, here_only):
     key = ''
     key_link = ''
     if main or not is_admin:
-        if here_only:
-            key = (f'key <code>{_e(c.access_key[:4])}...</code> <form class="inline" method="post" '
-                   f'action="/commanders/{c.id}/key"><button class="link">show</button></form> · ')
-        elif link_end and on:
-            key_link = (f'<form method="post" action="/commanders/{c.id}/link">'
-                        f'<button class="ghost">New link</button></form>')
-        elif on:
-            key_link = (f'<form method="post" action="/commanders/{c.id}/key">'
-                        f'<button>New key link...</button></form>')
+        key = (f'key <code>{_e(c.access_key[:4])}...</code> <form class="inline" method="post" '
+               f'action="/commanders/{c.id}/key"><button class="link">show</button></form> · ')
+        key_link = (f'<form method="post" action="/commanders/{c.id}/key">'
+                    f'<button>New key...</button></form>')
 
         change = (f'<form method="post" action="/commanders/{c.id}/active">'
                   f'<input type="hidden" name="active" value="{0 if on else 1}">'
@@ -1028,7 +1057,8 @@ def clear_cookies():
 
 
 def _migration_section():
-    """Control room, main login: button for an upload link, databases received."""
+    """Control room, main login: upload another server's database here, and the databases
+    received (2.0.66: a plain upload form - the one-time upload link is gone)."""
     rows = ''.join(f'<tr><td class="mono">{_e(n)}</td><td class="mono">{b / 1e6:.1f} MB</td></tr>'
                    for n, b in deposits_migration.files())
     table = ''
@@ -1037,9 +1067,13 @@ def _migration_section():
                  f'<tr><th>File</th><th>Size</th></tr>{rows}</table></div>')
 
     return ('<section id="migration"><div class="bar"><h2>Migration</h2>'
-            '<span class="dim">Someone sends you their database by a one-time link.</span>'
-            '<form method="post" action="/migration"><button class="ghost">Upload link</button>'
-            f'</form></div>{table}</section>')
+            '<span class="dim">Take over another team server\'s database.</span></div>'
+            f'<form method="post" action="/migration" enctype="multipart/form-data" class="box">'
+            f'<label><b>Database file</b>'
+            f'<input type="file" name="file" accept=".db,.sqlite,.sqlite3" required></label>'
+            f'<p class="dim">The file is checked first and nothing changes until you confirm. '
+            f'Only the admin login can do this.</p>'
+            f'<button class="primary">Upload and check</button></form>{table}</section>')
 
 
 # --- the service page: a systemd unit for this installation, shown, not written ---------------
@@ -1334,14 +1368,18 @@ def _role_filter(commanders, waiting, role):
 
 
 def _invite_box(here_only, name='', error=''):
-    """The form for a new commander; `name` and `error` after a refused one."""
+    """The form for a new commander; `name` and `error` after a refused one. It always shows the
+    access key at once (2.0.66): the one-time link is gone, it was only a detour to the same key -
+    a link that works once, runs out, and that a mail scanner can burn."""
     trial_options = ''.join(f'<option value="{d}">after {d} days</option>' for d in TRIAL_DAYS)
-    button = 'Add and show key' if here_only else 'Create one-time link'
     if error:
         error = f'<p class="bad">{_e(error)}</p>'
+    remote = ('' if here_only else
+              '<p class="dim">The key is shown here once. Copy it and send it to them - by mail, '
+              'in Discord, however you like; it is a secret.</p>')
 
     return f"""
-<form method="post" action="/commanders" class="box"><h2>Invite a commander</h2>{error}
+<form method="post" action="/commanders" class="box"><h2>Invite a commander</h2>{error}{remote}
 <label><b>CMDR name</b>
 <input id="new-name" name="name" maxlength="{MAX_NAME}" value="{_e(name)}" required></label>
 <fieldset class="choice"><legend>What may they do?</legend>
@@ -1350,7 +1388,7 @@ def _invite_box(here_only, name='', error=''):
 <label><input type="radio" name="rights" value="trial"><b>Trial: upload only</b>
 <span>Receives the team's spots later. <select name="trial" aria-label="Team's spots">
 {trial_options}<option value="open">when I allow it</option></select></span></label></fieldset>
-<button class="primary">{button}</button></form>"""
+<button class="primary">Add and show the key</button></form>"""
 
 
 def _crew_page(here_only, box, role=''):
@@ -1359,7 +1397,7 @@ def _crew_page(here_only, box, role=''):
         commanders, gone, spotted = _crew(session)
         accounts = {a.id: a for a in session.scalars(sa.select(deposits_orm.Account))}
         logins = {c.id: accounts.get(c.account_id) for c in commanders}
-        links = deposits_util.unopened_links(session)
+        links = {}      # no one-time links any more (2.0.66); the cards show the key instead
 
     active = sum(1 for c in commanders if c.active)
     waiting = [c.id for c in commanders if c.active and c.id in links]
@@ -1390,26 +1428,17 @@ def commanders_page(request: fastapi.Request, role: str = ''):
 
 
 def _hand_over(request, session, commander, note=''):
-    """Box with a new one-time link to the access key. With the admin page open on this PC only
-    (_here_only) nobody else could open one: the key itself. The caller commits."""
+    """Box with the new commander's access key, shown once (2.0.66 - the one-time link is gone).
+    The caller commits."""
     name = _e(commander.name)
     another = '<p><a href="/commanders">Invite another</a></p></section>'
+    where = (f' The server URL goes in as {_e(TEAM_URL)}.' if TEAM_URL else '')
 
-    if _here_only(request):
-        deposits_util.drop_key_link(session, commander)
-        return f"""<section class="box hot"><h2>Access key of {name}</h2>{note}
-<p>Send it to them privately; it goes into RhinoSpotter's Settings, Access Key.</p>
-{_copy(commander.access_key)}{another}"""
-
-    token = deposits_util.make_key_link(session, commander, _now())
-    address, _ = _link(request, f'/key/{token}')
-    shows = 'their access key and the server URL' if TEAM_URL else 'their access key'
-
-    return f"""<section class="box hot"><h2>Link for {name}</h2>{note}
-<p>Send it to them. It opens a page with {shows}.</p>
-{_copy(address)}
-{_once(commander.name, f' If you open it, it is used up. Valid for {deposits_util.KEY_LINK_H} '
-       'hours, shown only now.')}{another}"""
+    return f"""<section class="box hot"><h2>Access key of {name}</h2>{note}
+<p>Send it to them privately; it goes into RhinoSpotter's Settings, Access Key.{where}</p>
+{_copy(commander.access_key)}
+<p class="dim">Shown only now: the database keeps a hash of it, not the key. Lost: make a new one
+on the commander's card.</p>{another}"""
 
 
 def _trial_until(trial):
@@ -1508,13 +1537,13 @@ def show_key(request: fastapi.Request, commander_id: int):
         commander = _live_commander(session, commander_id)
         _may_change(commander)
 
+    # Always the key itself (2.0.66): the one-time link is gone, so there is no "open it there"
+    # detour any more - whoever may change a commander may see its key.
+    _log(f'access key of commander {commander.name!r} shown')
     name = _e(commander.name)
-    title, shown = f'New key for {commander.name}', ''
-    if here_only:
-        _log(f'access key of commander {commander.name!r} shown')
-        title = f'Key of {commander.name}'
-        shown = (f"<p>Send it to {name} privately; it goes into RhinoSpotter's Settings, "
-                 f'Access Key:</p>{_copy(commander.access_key)}')
+    title = f'Key of {commander.name}'
+    shown = (f"<p>Send it to {name} privately; it goes into RhinoSpotter's Settings, "
+             f'Access Key:</p>{_copy(commander.access_key)}')
 
     return _page(title, f"""{shown}
 <p>Key lost, or seen by someone else? Make a new one.</p>
@@ -1525,26 +1554,6 @@ def show_key(request: fastapi.Request, commander_id: int):
 until the new one is in their RhinoSpotter.</p>
 <button class="danger">Replace the key</button></form></details>
 <p><a href="/commanders">Back to the commanders</a></p>""", '/commanders')
-
-
-# Same key: nobody has seen it yet.
-@app.post('/commanders/{commander_id}/link')
-def new_link(request: fastapi.Request, commander_id: int):
-    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
-        commander = _live_commander(session, commander_id)
-        _may_change(commander)
-
-        if not commander.active or commander.id not in deposits_util.unopened_links(session):
-            error = f'No new link: {commander.name} opened the last one, or is disabled.'
-            return _crew_page(_here_only(request), f'<p class="bad">{_e(error)}</p>')
-
-        note = '<p class="dim">The link from before no longer works.</p>'
-        box = _hand_over(request, session, commander, note)
-        session.commit()
-
-    _log(f'new one-time link to the access key of commander {commander.name!r}')
-
-    return _crew_page(_here_only(request), box)
 
 
 # `old`: start of the key to replace. A double click or a reload of the answer page changes nothing.
@@ -1565,58 +1574,9 @@ async def new_key(request: fastapi.Request, commander_id: int):
         session.commit()
 
     here_only = _here_only(request)
-    how = 'shown' if here_only else 'with a one-time link'
-    _log(f'new access key for commander {commander.name!r}, {how}')
+    _log(f'new access key for commander {commander.name!r}, shown')
 
     return _crew_page(here_only, box)
-
-
-def _key_link_ended():
-    return _html('Link not valid', (
-        '<main class="panel login"><h1>Link not valid</h1><p>It was opened already, is older '
-        f'than {deposits_util.KEY_LINK_H} hours, or there is a newer one. Ask for a new '
-        'link.</p></main>'), 404)
-
-
-@app.get('/key/{token}')
-def key_page(token: str):
-    with deposits_orm.SessionFactory() as session:
-        if deposits_util.key_link(session, token, _now())[0] is None:
-            return _key_link_ended()
-
-    return _html('Your access key', f"""
-<main class="panel login"><h1>Your access key</h1>
-<form method="post" action="/key/{urllib.parse.quote(token)}">
-<button class="primary">Show it, once</button></form></main><script>{OPEN_JS}</script>""")
-
-
-@app.post('/key/{token}')
-def use_key_link(request: fastapi.Request, token: str):
-    # A made-up link never waits for, or holds up, an upload (WRITE_LOCK).
-    with deposits_orm.SessionFactory() as session:
-        if deposits_util.key_link(session, token, _now())[0] is None:
-            return _key_link_ended()
-
-    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
-        row, commander = deposits_util.key_link(session, token, _now())
-        if row is None:
-            return _key_link_ended()
-
-        session.delete(row)
-        session.commit()
-
-    logger.info(f'access key of commander {commander.name!r} opened by its one-time link '
-                f'from {deposits_login.address(request)}')
-
-    server = f'<p>Server URL:</p>{_copy(TEAM_URL)}' if TEAM_URL else ''
-
-    return _html('Your access key', f"""
-<main class="panel login wide"><h1>Access key of {_e(commander.name)}</h1>
-<p class="warn">Shown only now: copy it into RhinoSpotter's Settings before you close this page.
-Do not pass it on.</p>
-{server}
-<p>Access Key:</p>
-{_copy(commander.access_key)}</main>""")
 
 
 @app.post('/commanders/{commander_id}/delete')
@@ -2843,6 +2803,7 @@ def my_profile(request: fastapi.Request, done: str = '', error: str = ''):
         f'<option value="{_e(c.name)}">{_e(c.name)}</option>' for c in names)
 
     message = {'first': 'Your own password is set.',
+               'sharing': 'Saved: new finds follow the setting you picked.',
                'rename': 'Renamed: the key and the spots stay with the name.',
                'key': 'A new access key is made: the old one stops working at once.'}.get(done, '')
     if error:
@@ -2867,10 +2828,90 @@ def my_profile(request: fastapi.Request, done: str = '', error: str = ''):
         f'{rename}</select></label>'
         f'<p class="dim">The old key stops working at once: put the new one into EDMC.</p>'
         f'<button class="primary">Make a new key</button></form></section>'
-        f'{_two_step_box(account)}{_discord_box(request, account)}'),
+        f'{_new_finds_box(request, account)}{_two_step_box(account)}'
+        f'{_discord_box(request, account)}'),
         # No `admin=False`: the side bar decides by the rights of this login (a commander with
         # role admin keeps the admin links, a plain commander gets its own short list).
         '/me', message=message or _pending_message())
+
+
+def _new_finds_box(request, account):
+    """What happens to a new find of this account (2.0.66): private (the default, shared by
+    hand afterwards), the whole team, or one of the account's groups. The main name carries the
+    setting, so it holds for every name of the account."""
+    with deposits_orm.SessionFactory() as session:
+        current = deposits_sharing.default_of(session, account.id)
+        # The groups this account leads (commander_group.owner_id is a commander, not an account).
+        my_names = sa.select(deposits_orm.Commander.id).where(
+            deposits_orm.Commander.account_id == account.id)
+        groups = session.scalars(sa.select(deposits_orm.Group)
+                                 .where(deposits_orm.Group.owner_id.in_(my_names))
+                                 .order_by(deposits_orm.Group.name)).all()
+        group_names = {g.id: g.name for g in groups}
+
+    def chosen(value):
+        return ' selected' if current == value else ''
+
+    options = [f'<option value="private"{chosen("private")}>Private: I share them myself'
+               f'</option>',
+               f'<option value="team"{chosen("team")}>The whole team sees them at once'
+               f'</option>']
+    options += [f'<option value="group:{g.id}"{chosen(f"group:{g.id}")}>'
+                f'Group: {_e(g.name)}</option>' for g in groups]
+
+    said = {
+        'private': 'New finds stay private: you share them when you want to.',
+        'team': 'New finds go to the whole team at once.',
+    }.get(current)
+    if said is None and current.startswith('group:'):
+        said = (f'New finds go to the group {group_names.get(int(current[6:]), "?")} at once; '
+                f'you can add more to each find.')
+
+    return (f'<section class="box"><h2>New finds</h2>'
+            f'<form method="post" action="/me/sharing-default">'
+            f'<input type="hidden" name="csrf" value="{_e(deposits_login.csrf_of(request))}">'
+            f'<label><b>What happens to a new find</b>'
+            f'<select name="target" aria-label="What happens to a new find">'
+            f'{"".join(options)}</select></label>'
+            f'<button class="primary">Save</button></form>'
+            f'<p class="dim">This holds for all names of this account. A find is private until '
+            f'somebody shares it: the whole team, one of your groups, or single commanders. '
+            f'You can still add shares to a find one by one.</p></section>')
+
+
+@app.post('/me/sharing-default')
+async def my_sharing_default(request: fastapi.Request):
+    """The commander's own choice for new finds: private, team, or one of their groups."""
+    account, commander = _mine(request)
+    if account is None:
+        return _back('/login')
+    if not deposits_login.csrf_ok(request, request.state.form.get('csrf', '')):
+        return _page('My profile', '<p class="bad">The form was too old. Try again.</p>', '/me')
+
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        target = deposits_sharing.parse_default(request.state.form.get('target', ''))
+        if target is None:
+            return _back('/me?error=' + urllib.parse.quote('That is not a choice of the list.'))
+
+        if target.startswith('group:'):
+            group = session.get(deposits_orm.Group, int(target[6:]))
+            mine_ids = set(session.scalars(sa.select(deposits_orm.Commander.id)
+                                           .where(deposits_orm.Commander.account_id
+                                                  == account.id)).all())
+            if group is None or group.owner_id not in mine_ids:
+                return _back('/me?error=' + urllib.parse.quote(
+                    'That group is not one of yours.'))
+
+        deposits_sharing.set_default(session, account.id, target)
+        deposits_util.audit(session, 'account.sharing_default', account_id=account.id,
+                            actor=account.name, subject=account.name,
+                            commander_id=commander.id, detail={'default': target},
+                            client=deposits_login.address(request))
+        session.commit()
+
+    _log(f'{account.name!r} put new finds on {target!r}')
+
+    return _back('/me?done=sharing')
 
 
 def _two_step_box(account):
@@ -2894,10 +2935,14 @@ def _two_step_box(account):
 
 
 def _discord_box(request, account):
-    """The Discord part of the profile: the state of the tie and the way to it, or nothing when
-    the Discord login is switched off on this server."""
-    if not deposits_discord_login_on():
-        return ''
+    """The Discord part of the profile: the state of the tie and the way to it. It shows while the
+    app, the guild and the role list are set up - the main switch does not matter (2.0.66): tying
+    is something a commander does for their own account."""
+    import deposits_discord
+
+    with deposits_orm.SessionFactory() as session:
+        if not deposits_discord.tie_ready(session):
+            return ''
 
     linked = account.discord_id or ''
     if linked:
@@ -3115,67 +3160,33 @@ def backup_now():
 
 
 @app.post('/migration', dependencies=[fastapi.Depends(_main_login)])
-def make_upload_link(request: fastapi.Request):
-    token = deposits_migration.make_link()
-    _log('one-time link for a database upload made')
-    address, here_only = _link(request, f'/migrate/{token}')
-
-    return _page('Upload link', f"""
-{_once('the person who sends the database')}
-<p>Shown only now. Send it privately; it works once, for {deposits_migration.LINK_H} hours.</p>
-{_copy(address)}
-{here_only}
-<p><a href="/#migration">Back</a></p>""")
-
-
-def _upload_page(token, message='', status=200):
-    """Page behind an upload link. 404 when not valid."""
-    if not deposits_migration.is_open(token):
-        return _html('Link not valid', (
-            '<main class="panel login"><h1>Link not valid</h1><p>It was used already, is older '
-            f'than {deposits_migration.LINK_H} hours, or there is a newer one. Ask for a new '
-            'link.</p></main>'), 404)
-
-    return _html('Send the database', f"""
-<main class="panel login wide"><h1>Send the team database</h1>
-<p>Stop your team server first. Then choose its file <code>ed_deposits.db</code>.</p>
-<p class="bad">{_e(message)}</p>
-<form method="post" enctype="multipart/form-data" action="/migrate/{urllib.parse.quote(token)}">
-<input name="file" type="file" aria-label="Database file" required>
-<button class="primary">Send</button></form></main>""", status)
-
-
-@app.get('/migrate/{token}')
-def upload_page(token: str):
-    return _upload_page(token)
-
-
-@app.post('/migrate/{token}')
-def upload(request: fastapi.Request, token: str, file: fastapi.UploadFile | None = None):
-    if file is None or not deposits_migration.is_open(token):
-        return _upload_page(token, 'Choose the file first.', 400)
+def upload_database(request: fastapi.Request, file: fastapi.UploadFile | None = None):
+    """Take another server's database here (2.0.66: a plain upload form on the control room, no
+    one-time link - the file goes straight into `migration/` and is only read for its counts)."""
+    if file is None:
+        return _back('/?error=' + urllib.parse.quote('Choose the database file first.'))
 
     visitor = deposits_login.address(request)
     try:
-        received = deposits_migration.receive(token, file.file)
+        received = deposits_migration.receive_file(file.file)
     except ValueError as exc:
         logger.warning(f'migration: file from {visitor} refused: {exc}')
-        return _upload_page(token, 'This is not a team server database, or it is damaged. '
-                                   'Choose ed_deposits.db.', 400)
+
+        return _back('/?error=' + urllib.parse.quote(
+            'This is not a team server database, or it is damaged. Choose ed_deposits.db.'))
     except OSError as exc:
         logger.error(f'migration: file from {visitor} not stored: {exc.strerror}')
-        return _upload_page(token, 'The server could not store the file. Tell its admin.', 500)
 
-    if received is None:
-        return _upload_page(token)
+        return _back('/?error=' + urllib.parse.quote('The server could not store the file.'))
 
     name, commanders, deposits = received
     logger.info(f'migration: {name} received from {visitor}: {commanders} commanders, '
                 f'{deposits} deposits')
+    _log(f'database {name} uploaded ({commanders} commanders, {deposits} deposits)')
 
-    return _html('Received', (
-        f'<main class="panel login"><h1>Received, thank you</h1><p>'
-        f'{_plural(commanders, "commander")}, {_plural(deposits, "deposit")}.</p></main>'))
+    return _back('/?done=' + urllib.parse.quote(
+        f'{name}: {_plural(commanders, "commander")}, {_plural(deposits, "deposit")}. '
+        f'The file is in the migration folder.'))
 
 
 def _delete(session, deposits):
@@ -3279,10 +3290,52 @@ def _others(session, names):
             if c.id not in mine]
 
 
+def _share_boxes(deposit_id, back, targets, groups, others):
+    """Ticked boxes for every target a find may be given to, so several can be picked at once
+    (2.0.66): the spotter's groups and the other commanders. A target that is already shared
+    comes with its own button to take it back."""
+    there = {(scope, scope_id) for scope, scope_id, _ in targets}
+    lines = []
+
+    for group, _ in groups:
+        taken = ('group', group.id) in there
+        lines.append(
+            f'<label class="tick"><input type="checkbox" name="target" value="group:{group.id}"'
+            f'{" checked" if taken else ""}> Group: {_e(group.name)}</label>')
+    for commander in others:
+        taken = ('commander', commander.id) in there
+        lines.append(
+            f'<label class="tick"><input type="checkbox" name="target" '
+            f'value="commander:{commander.id}"{" checked" if taken else ""}> '
+            f'CMDR {_e(commander.name)}</label>')
+
+    if not lines:
+        return ''
+
+    box = (f'<form method="post" action="/deposits/{deposit_id}/sharing" class="ticks">'
+           f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
+           f'<input type="hidden" name="back" value="{_e(back)}">'
+           f'{"".join(lines)}'
+           f'<button>Share with these</button></form>')
+
+    # What is already shared, with a way to take it back one by one. It sits in its own block,
+    # not inside the form above (a form cannot hold another one).
+    taken = ''.join(
+        f'<form method="post" action="/deposits/{deposit_id}/sharing" class="inline">'
+        f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
+        f'<input type="hidden" name="back" value="{_e(back)}">'
+        f'<input type="hidden" name="untake" value="{_e(scope)}:{_e(scope_id)}">'
+        f'<span>{_e("Group: " if scope == "group" else "CMDR ")}{_e(name or "?")}</span>'
+        f'<button class="ghost">Take back</button></form>'
+        for scope, scope_id, name in targets if scope in ('group', 'commander'))
+
+    return f'{taken}{box}'
+
+
 def _share_form(deposit_id, back, targets, groups, others):
-    """The Sharing cell: what the deposit is shared with, and the form to change it. Team covers
-    everything, so it offers only Private; otherwise Private, Team, each of the spotter's groups
-    and each commander."""
+    """The Sharing cell: what the deposit is shared with, and the forms to change it. Team covers
+    everything, so it offers only Private; otherwise Private, Team, and ticked boxes for each of
+    the spotter's groups and each commander - several at once."""
     team = any(scope == 'team' for scope, _, _ in targets)
     current = _share_text(targets)
 
@@ -3296,17 +3349,14 @@ def _share_form(deposit_id, back, targets, groups, others):
 
     options = ['<option value="private">Private</option>',
                '<option value="team">Team</option>']
-    options += [f'<option value="group:{_e(g.id)}">Group: {_e(g.name)}</option>'
-                for g, _ in groups]
-    options += [f'<option value="commander:{_e(c.id)}">CMDR {_e(c.name)}</option>'
-                for c in others]
 
     return (f'<span>{_e(current)}</span>'
             f'<form method="post" action="/deposits/{deposit_id}/sharing" class="inline">'
             f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
             f'<input type="hidden" name="back" value="{_e(back)}">'
             f'<select name="target" aria-label="Share with">{"".join(options)}</select>'
-            f'<button>Set</button></form>')
+            f'<button>Set</button></form>'
+            f'{_share_boxes(deposit_id, back, targets, groups, others)}')
 
 
 def _form_get(form, name, default=''):
@@ -3352,17 +3402,28 @@ def _with_note(back, text, bad=False):
 
 
 def _share_wanted_of(target, groups, others):
-    """`target` from a form ("private", "team", "group:3", "commander:7") as the share it asks
-    for, or None when it is not one this spotter may give. The Private button of a Team row sends
-    its value as `scope` instead (that form has no select)."""
-    target = target.strip()
+    """`target` from a form as the share it asks for, or None when it is not one this spotter may
+    give. Several may be picked at once: "group:3,group:4,commander:7" (2.0.66). The Private
+    button of a Team row sends "private" instead (that form has no select)."""
+    text = (target or '').strip()
+    if not text:
+        return None
 
-    if target in ('private', 'team'):
-        return _share_wanted(target, '', groups, others)
+    wanted = []
+    for part in text.split(','):
+        part = part.strip()
+        if not part:
+            continue
 
-    scope, _, value = target.partition(':')
+        scope, _, value = part.partition(':')
+        one = _share_wanted(scope, value, groups, others)
+        if one is None:
+            return None
+        for share in one:
+            if share not in wanted:
+                wanted.append(share)
 
-    return _share_wanted(scope, value, groups, others)
+    return wanted
 
 
 def _share_wanted(scope, target, groups, others):
@@ -3387,6 +3448,11 @@ def _share_wanted(scope, target, groups, others):
         commander_ids = {str(c.id) for c in others}
         if target in commander_ids:
             return [('commander', int(target))]
+        # The main admin may change every share, so it may name a commander who is one of its
+        # own names (its `others` list is empty otherwise).
+        if target.isdigit() and _is_main():
+            return [('commander', int(target))]
+
         return None
 
     return None
@@ -3394,11 +3460,12 @@ def _share_wanted(scope, target, groups, others):
 
 def _shares_after(session, deposit, wanted):
     """The full share list a change leaves: Team and Private stand alone, group and commander
-    shares add to the others."""
+    shares add to the others. Since 2.0.66 a change may pick several at once (ticked boxes), and
+    taking one back is its own button (_share_form)."""
     if not wanted:
         return []
 
-    if wanted[0][0] == 'team':
+    if any(scope == 'team' for scope, _ in wanted):
         return [('team', None)]
 
     # The current shares have to be read before the caller writes: reading them after
@@ -3458,27 +3525,119 @@ def _deposit_row(d, back, place, mine=False, groups=(), others=()):
     pick = (f'<input type="checkbox" name="deposit" value="{d.id}" form="share-bulk" '
             f'aria-label="Select this deposit">' if mine and not d.deleted_time else '')
 
+    # Density and amount as words, the tonnes as the plugin estimates them (deposits_util).
+    density = d.density.name if d.density else ''
+    amount = d.amount.name if d.amount else ''
+    tons = '' if d.deleted_time else deposits_util.describe_tons(
+        d.rigs, amount, density)
+
     return (f'<tr{" class=dim" if d.deleted_time else ""}>'
-            f'<td>{pick}</td><td>{_e(d.body.name)}</td><td>{_e(d.material.name)}</td>'
+            f'<td>{pick}</td><td>{_e(d.material.name)}</td>'
             f'<td class="mono"><b class="{_medal(place)}">{_e(d.location)}</b></td>'
             f'<td class="mono">{_e(d.rigs) if d.depleted or d.deleted_time else _rigs(d.rigs)}</td>'
+            f'<td>{_e(density)}</td><td>{_e(amount)}</td>'
+            f'<td class="mono" title="estimate from rigs, density and amount">{_e(tons)}</td>'
             f'<td class="mono">{where}</td><td>{_e(spotter)}</td>'
             f'<td class="mono">{_e(_when(d.uploaded_time))}</td><td>{depleted}</td>'
             f'<td>{sharing}</td><td>{action}</td></tr>')
 
 
-# Widths in px, the same in every system's table: body (34 characters), material, location, rigs,
-# lat/lon, spotter (20 characters), uploaded, depleted; the last column takes the rest. Longer
-# names wrap.
+# Widths in px, the same in every body's table: pick, material, location, rigs, density, amount,
+# tonnes, lat/lon, spotter, uploaded, depleted; the last column (sharing and delete) takes the
+# rest. Longer names wrap instead of pushing the table sideways (2.0.66).
 SPOT_COLUMNS = '<colgroup>' + ''.join(
-    f'<col style="width:{width}px">' for width in (26, 228, 140, 38, 42, 158, 170, 165, 82, 78)
+    f'<col style="width:{width}px">' for width in (26, 130, 130, 38, 62, 72, 108, 132, 140, 140,
+                                                  82, 78)
 ) + '<col></colgroup>'
+
+
+# What the table can be sorted by: key -> (heading, value of a deposit). The first four are the
+# ones a spotter wants most; every other heading sorts too, so the table is never half sorted.
+SORT_KEYS = collections.OrderedDict((
+    ('material', ('Material', lambda d: d.material.name.lower())),
+    ('location', ('Loc', lambda d: d.location or 0)),
+    ('rigs', ('Rigs', lambda d: d.rigs or 0)),
+    ('density', ('Density', lambda d: d.density.name if d.density else '')),
+    ('amount', ('Amount', lambda d: d.amount.name if d.amount else '')),
+    ('tons', ('Est. t', lambda d: (deposits_util.tons_left(
+        d.rigs, d.amount.name if d.amount else '', d.density.name if d.density else '')
+        or (0, 0))[1])),
+    ('body', ('Body', lambda d: d.body.name.lower())),
+    ('where', ('Lat, Lon', lambda d: (d.latitude or 0, d.longitude or 0))),
+    ('spotter', ('Spotted by', lambda d: (d.commander.name.lower() if d.commander else ''))),
+    ('uploaded', ('Uploaded', lambda d: d.uploaded_time)),
+    ('depleted', ('Depleted', lambda d: d.depleted_time or datetime.datetime.min)),
+    ('sharing', ('Sharing', lambda d: _share_text(
+        deposits_sharing.shares_of(_SHARE_SESSION.get(), d.id)))),
+))
+
+
+# The headings a click sorts by (the other SORT_KEYS are for sorting the whole page, not shown
+# as a link of their own: Lat/Lon, spotter and dates have their own column already).
+SORTABLE = ('material', 'location', 'rigs', 'density', 'amount', 'tons')
+
+
+def _sort_head(sort, direction):
+    """The table's heading row: the six sortable ones carry a link, a click on the sorted one
+    turns the direction around."""
+    cells = []
+    for key in SORTABLE:
+        title = SORT_KEYS[key][0]
+        if key == sort:
+            arrow = ' \u25b2' if direction == 'asc' else ' \u25bc'
+            cells.append(f'<th><a href="{_e(_sort_link(key, "desc" if direction == "asc" else "asc"))}">'
+                         f'{title}<span class="arrow">{arrow}</span></a></th>')
+        else:
+            cells.append(f'<th><a href="{_e(_sort_link(key, "asc"))}">{title}</a></th>')
+
+    return ('<tr><th></th>' + ''.join(cells) + '<th>Lat, Lon</th><th>Spotted by</th>'
+            '<th>Uploaded</th><th>Depleted</th><th>Sharing</th><th></th></tr>')
+
+
+def _sort_link(key, direction):
+    """The page URL with this sort, keeping the search (`_SORT_BACK`). The other direction is
+    used when the same heading is clicked again."""
+    params = dict(_SORT_PARAMS.get() or {})
+    params['sort'] = key
+    params['dir'] = direction
+
+    return '/deposits?' + urllib.parse.urlencode({k: v for k, v in params.items() if v})
+
+
+def _body_block(system_name, body, deposits, back, open_all, best, hidden):
+    """One body of a system: its type (from Spansh, when known), count, its table."""
+    gone = sum(1 for d in deposits if d.deleted_time)
+    summary = _plural(len(deposits) - gone, 'deposit')
+    if gone:
+        summary += f' · {gone} deleted'
+    kind = body.planet_class if body is not None else None
+    badge = '<span class="badge off">BLACKLISTED</span>' if (hidden and body is not None
+                                                             and body.system_id in hidden) else ''
+
+    header = SPOT_COLUMNS + _sort_head(_SORT.get() or '', _DIR.get() or 'asc')
+    mine_ids = _SHARE_MINE.get() or set()
+    groups = _SHARE_GROUPS.get() or ()
+    others = _SHARE_OTHERS.get() or ()
+    rows = ''.join(_deposit_row(d, back, best.get((d.system_id, d.body_id, d.location), 0),
+                                mine=d.id in mine_ids, groups=groups, others=others)
+                   for d in deposits)
+
+    return (f'<details class="body"{" open" if open_all else ""}>'
+            f'<summary><b>{_e(body.name if body is not None else "(no body)")}</b>'
+            f'{f"<span class=\'dim\'>{_e(kind)}</span>" if kind else ""}'
+            f'<span class="mono dim">{summary}</span>{badge}</summary>'
+            f'<div class="scroll"><table class="spots">{header}{rows}</table></div></details>')
 
 
 def _system_block(name, deposits, back, open_all, best, hidden):
     """A folded system on the Deposits page: medal of its best spot (`best`: _best_rigs),
-    count, first 4 materials, table of its deposits. `hidden`: ids of blacklisted systems."""
-    deposits.sort(key=lambda d: (d.body.name, d.location or 0, d.material.name))
+    count, first 4 materials, and one fold per body with its own table. `hidden`: ids of
+    blacklisted systems."""
+    key, direction = _SORT.get(), (_DIR.get() or 'asc')
+    sort_value = SORT_KEYS[key][1] if key else None
+    deposits.sort(key=lambda d: ((sort_value(d) if sort_value else 0), d.body.name,
+                                 d.location or 0, d.material.name),
+                  reverse=direction == 'desc' and bool(sort_value))
 
     gone = sum(1 for d in deposits if d.deleted_time)
     materials = sorted({d.material.name for d in deposits if not d.deleted_time})
@@ -3490,16 +3649,14 @@ def _system_block(name, deposits, back, open_all, best, hidden):
     if len(materials) > 4:
         summary += ' · ...'
 
-    header = (SPOT_COLUMNS +
-              '<tr><th></th><th>Body</th><th>Material</th><th>Loc</th><th>Rigs</th>'
-              '<th>Lat, Lon</th><th>Spotted by</th>'
-              '<th>Uploaded</th><th>Depleted</th><th>Sharing</th><th></th></tr>')
-    mine_ids = _SHARE_MINE.get() or set()
-    groups = _SHARE_GROUPS.get() or ()
-    others = _SHARE_OTHERS.get() or ()
-    rows = ''.join(_deposit_row(d, back, best.get((d.system_id, d.body_id, d.location), 0),
-                                mine=d.id in mine_ids, groups=groups, others=others)
-                   for d in deposits)
+    # System -> body -> its deposits: a second fold, so a system with many bodies stays short.
+    bodies = {}
+    for d in deposits:
+        bodies.setdefault(d.body_id, []).append(d)
+
+    inner = ''.join(_body_block(name, rows[0].body, rows, back, open_all, best, hidden)
+                    for _, rows in sorted(bodies.items(),
+                                          key=lambda item: item[1][0].body.name.lower()))
 
     ids = {d.system_id for d in deposits}
     most = max((rigs for place, rigs in best.items() if place[0] in ids), default=0)
@@ -3509,7 +3666,7 @@ def _system_block(name, deposits, back, open_all, best, hidden):
     return (f'<details class="sys"{" open" if open_all else ""}>'
             f'<summary><b>{_e(name)}</b>{medal}'
             f'<span class="mono dim">{summary}</span>{badge}</summary>'
-            f'<div class="scroll"><table class="spots">{header}{rows}</table></div></details>')
+            f'{inner}</details>')
 
 
 def _find_statement(q, commander, state, since, medal):
@@ -3570,9 +3727,12 @@ def _options(chosen, choices):
 
 @app.get('/deposits')
 def find(request: fastapi.Request, q: str = '', commander: str = '', state: str = '',
-         since: str = '', medal: str = '', note: str = '', bad: str = ''):
+         since: str = '', medal: str = '', sort: str = '', dir: str = '', note: str = '',
+         bad: str = ''):
     state = state if state in ('active', 'depleted', 'deleted') else ''
     medal = medal if medal in MEDALS.values() else ''
+    sort = sort if sort in SORT_KEYS else ''
+    dir = 'desc' if dir == 'desc' else 'asc'
     try:
         since = datetime.date.fromisoformat(since)
     except ValueError:
@@ -3598,10 +3758,15 @@ def find(request: fastapi.Request, q: str = '', commander: str = '', state: str 
         _SHARE_MINE.set(mine_ids)
         _SHARE_GROUPS.set(groups)
         _SHARE_OTHERS.set(others)
+        _SORT.set(sort)
+        _DIR.set(dir)
+        _SORT_PARAMS.set({'q': q, 'commander': commander, 'state': state,
+                          'since': since.isoformat() if since else '', 'medal': medal})
 
         back = '/deposits?' + urllib.parse.urlencode({'q': q, 'commander': commander,
                                                      'state': state, 'since': since or '',
-                                                     'medal': medal})
+                                                     'medal': medal,
+                                                     'sort': sort, 'dir': dir if sort else ''})
 
         systems = {}
         for d in rows:
@@ -3624,6 +3789,13 @@ def find(request: fastapi.Request, q: str = '', commander: str = '', state: str 
                         owner.name, 'Delete all')
 
     counts = f'{_plural(len(systems), "system")}, {_plural(len(rows), "deposit")}'
+    # The main login sees every name and may change any share (it holds the admin rights); the
+    # note only says where its own list of names comes from. Without it, an admin wonders why
+    # the page shows other people's names.
+    main_note = ''
+    if _is_main():
+        main_note = ('<p class="dim">You are logged in as the main admin: the list shows every '
+                     'commander\'s finds, and the sharing of each can be changed here.</p>')
     states = _options(state, (('', 'All'), ('active', 'Active'), ('depleted', 'Depleted'),
                               ('deleted', 'Deleted')))
     medals = _options(medal, (('', 'Any rigs'), ('gold', 'Gold (6+ rigs)'),
@@ -3643,7 +3815,8 @@ def find(request: fastapi.Request, q: str = '', commander: str = '', state: str 
             f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
             f'<input type="hidden" name="back" value="{_e(back)}">'
             f'<span class="dim">Tick deposits above, then share them all at once:</span>'
-            f'<select name="target" aria-label="Share selected with">{"".join(bulk_options)}</select>'
+            f'<select name="target" multiple size="4" aria-label="Share selected with">'
+            f'{"".join(bulk_options)}</select>'
             f'<button>Set for selected</button></form>')
 
     try:
@@ -3657,15 +3830,18 @@ def find(request: fastapi.Request, q: str = '', commander: str = '', state: str 
 <label for="since" class="dim" title="Upload day; with Depleted or Deleted: that day">From</label>
 <input id="since" name="since" type="date" value="{since or ''}">
 <button class="primary">Find</button></form>
-<p class="dim">{counts}. Click a system to open it; a search opens them all.
+<p class="dim">{counts}. Click a system, then a body, to open it; a search opens them all.
 A deleted deposit leaves the team download and a resend does not bring it back; teammates who have
-it keep it. Undo: restore a backup.</p>{_note_line(note, bad)}{capped}{bulk}{bulk_form}<div class="panel">{lines}</div>""",
+it keep it. Undo: restore a backup.</p>{main_note}{_note_line(note, bad)}{capped}{bulk}{bulk_form}<div class="panel">{lines}</div>""",
                  '/deposits', admin=_may_admin())
     finally:
         _SHARE_SESSION.set(None)
         _SHARE_MINE.set(None)
         _SHARE_GROUPS.set(None)
         _SHARE_OTHERS.set(None)
+        _SORT.set('')
+        _DIR.set('asc')
+        _SORT_PARAMS.set(None)
 
 
 @app.post('/deposits/{deposit_id}/sharing')
@@ -3675,7 +3851,9 @@ async def share_one(request: fastapi.Request, deposit_id: int):
     changes their own find."""
     form = request.state.form
     back = _form_get(form, 'back', '/deposits')
-    target = _form_get(form, 'target') or _form_get(form, 'scope')
+    # Several boxes ticked arrive as several `target` fields; the Private button sends `scope`.
+    target = ','.join(_form_list(form, 'target')) or _form_get(form, 'scope')
+    untake = _form_get(form, 'untake')
 
     if not deposits_login.csrf_ok(request, _form_get(form, 'csrf')):
         raise fastapi.HTTPException(403)
@@ -3689,11 +3867,25 @@ async def share_one(request: fastapi.Request, deposit_id: int):
         if deposit.commander_id not in {c.id for c in names}:
             return _back(_with_note(back, 'That is not one of your deposits.', bad=True))
 
+        before = _share_text(_share_targets(session, deposit.id))
+
+        if untake:
+            # One share taken back: the rest stays as it is.
+            scope, _, value = untake.partition(':')
+            share = (scope, int(value) if value.isdigit() else None)
+            after_list = [(s, i) for s, i, _ in _share_targets(session, deposit.id)
+                          if (s, i) != share]
+            deposits_sharing.set_shares(session, deposit, after_list)
+            session.commit()
+            after = _share_text(_share_targets(session, deposit.id))
+            _log(f'deposit {deposit_id} sharing {before} -> {after}')
+
+            return _back(_with_note(back, f'Sharing set: {after}.'))
+
         wanted = _share_wanted_of(target, _groups_of_names(session, names), _others(session, names))
         if wanted is None:
             return _back(_with_note(back, 'That share is not one of yours to give.', bad=True))
 
-        before = _share_text(_share_targets(session, deposit.id))
         after_list = _shares_after(session, deposit, wanted)
         deposits_sharing.set_shares(session, deposit, after_list)
         session.commit()
@@ -3709,7 +3901,7 @@ async def share_many(request: fastapi.Request):
     skipped: it is shared with everyone anyway."""
     form = request.state.form
     back = _form_get(form, 'back', '/deposits')
-    target = _form_get(form, 'target') or _form_get(form, 'scope')
+    target = ','.join(_form_list(form, 'target')) or _form_get(form, 'scope')
     picked = [int(v) for v in _form_list(form, 'deposit') if str(v).isdigit()]
 
     if not deposits_login.csrf_ok(request, _form_get(form, 'csrf')):
@@ -3733,7 +3925,8 @@ async def share_many(request: fastapi.Request):
                 continue
 
             current = _share_targets(session, deposit.id)
-            if any(scope == 'team' for scope, _, _ in current) and wanted[0:1] != [('team', None)]:
+            asks_team = any(scope == 'team' for scope, _ in wanted)
+            if any(scope == 'team' for scope, _, _ in current) and not asks_team:
                 skipped += 1
                 continue
 

@@ -23,11 +23,17 @@ examples, not a working configuration.
 | **Redirect URL** | where Discord sends the browser back to | Developer portal → OAuth2 → *Redirects* |
 | **Guild ID** | whose membership and roles are checked | Discord → right-click the server → *Copy Server ID* |
 | **Role IDs** | who may log in at all | Discord → Server Settings → Roles → right-click → *Copy Role ID* |
-| **Bot token** | reading the guild, its roles and names (a secret) | Developer portal → Bot → *Reset Token* |
+| **Bot token** (optional) | only "Test connection": asking Discord about the guild from the admin page | Developer portal → Bot → *Reset Token* |
 
 The two secrets never go into an e-mail, a chat or a git repository: they go into the
 `/discord` page of the admin UI, which stores them encrypted in the database and shows only their
 last four characters.
+
+**What the login needs, and what it does not.** The login, the roles and the role sync need the
+**application** (client ID, client secret), the **guild ID** and the **role IDs** - nothing else.
+No bot token, no bot in the server, no channel. A bot token is optional and only makes *Test
+connection* able to list the guild's roles; without it that button checks the settings instead
+(2.0.66).
 
 ---
 
@@ -64,18 +70,23 @@ The address must match **character for character** (http/https, port, no slash a
 wrong one is the most common failure (`invalid redirect_uri`). Several lines are allowed - one per
 address the server is opened under. Press **Save Changes**.
 
-## 4. Make the bot
+## 4. The bot (optional)
 
-The login itself needs no bot. The bot is what reads the guild (its name, its roles) and does the
-role sync, so the server knows which Discord role means which group.
+**You do not need a bot.** The login reads the member's own Discord roles (scope
+`guilds.members.read`), and the role sync writes into *this* server's groups and roles - it never
+writes a Discord role. That is why no bot has to be invited, and no bot token has to be stored.
 
-1. Left: **Bot**. The bot exists already. **Reset Token** → **Yes, do it**, copy the token.
-2. **Privileged Gateway Intents**: switch nothing on. The sync only reads membership and roles.
+A bot is only useful for one thing: *Test connection* on `/discord`, which asks Discord for the
+guild's name and its roles. If you want that:
+
+1. Left: **Bot**. **Reset Token** → **Yes, do it**, copy the token.
+2. **Privileged Gateway Intents**: switch nothing on. It only reads membership and roles.
 3. Left: **OAuth2** → **URL Generator**: scope `bot`, bot permission **View Channels**. Open the
    generated URL, pick your server, **Authorize**.
 
 The bot then appears in the member list. It reads nothing anyone writes: no message content, no
-presence.
+presence. Its token can be removed again on `/discord` (*Remove the stored bot token*) without
+switching anything off.
 
 ## 5. Find the guild ID and the role IDs
 
@@ -84,6 +95,15 @@ presence.
 3. **Role IDs**: **Server Settings → Roles** → right-click a role → *Copy Role ID*. Do it for every
    role that may log in (for example `Crew Leader`, `Crew Member`). Roles that must not log in
    (guests, bots) are simply left out.
+
+   You do **not** need admin rights on the Discord server for this: *Server Settings → Roles* is
+   open to every member (it only lists the roles there), and *Copy Role ID* is available with
+   Developer Mode on. If a role list is hidden from you, ask the owner for the IDs - it is only
+   numbers, no secret.
+
+   **Never type `@Role` into a Discord channel to get an ID.** That pings everyone who has the
+   role - one team server's admin was thrown out of his own server for it. Use *Copy Role ID*, or
+   copy the ID from *Test connection* (step 6.4).
 
 ## 6. Fill in the `/discord` page
 
@@ -94,8 +114,10 @@ presence.
 3. Enter: **client ID**, **client secret**, **redirect URL** (`http://127.0.0.1:9001/discord/callback`
    or your domain's), **guild ID**, **bot token**, and the **allowed role IDs** (numbers, comma
    separated). *Save*.
-4. **Test connection**: the server asks Discord with the bot token for the guild's name and its
-   roles and shows them. Your server with its roles there means the settings are right.
+4. **Test connection**: with a bot token, the server asks Discord for the guild's name and its
+   roles and shows them - your server with its roles there means the settings are right. Without a
+   bot token the button checks the settings instead and says what is still missing; that is enough
+   for the login.
    - `401 Unauthorized` → the bot token is wrong or was reset. Copy it again from *Bot → Reset
      Token*, and without a `Bot ` in front.
    - `403 Forbidden` → the bot is not on the server yet. Use the invite URL from step 4.
@@ -141,7 +163,9 @@ commander's menu). The whole team server's webhooks stay with the admin on `/dis
    (`#1582429441043468358`); the guild's name comes through the bot token.
 
 Each webhook has its own switches, and a webhook is only a URL - several channels, in one Discord
-server or in several, are all fine. One rule of the house: **every new find starts private**
+server or in several, are all fine. On top of that, the whole **webhook messages** and the
+**daily summary** have a switch of their own on `/discord` (2.0.66). They work while the Discord
+login is off: a webhook is a plain POST to its URL, no bot and no app needed. One rule of the house: **every new find starts private**
 (`sharing_default = 'private'` for a new commander name), so it reaches only its owner until it is
 shared on purpose. The team webhook therefore hears nothing of a bookmark that is still private.
 
@@ -154,9 +178,10 @@ the server was off is not made up later.
 
 ## 10. What a commander sees
 
-1. On `/login`, **Log in with Discord** → Discord asks for consent (scopes `identify` and
-   `guilds.members.read`; the second one is what lets the server read the member's roles in *your*
-   guild, nothing else).
+1. On `/login`, **Log in with Discord** (scopes `identify` and `guilds.members.read`; the second
+   one is what lets the server read the member's roles in *your* guild, nothing else). Discord asks
+   for consent **once** - after that the browser goes straight back. (`/discord/login?consent=1`
+   asks again; that is needed only after a scope was added.)
 2. The server checks: member of the guild? one of the allowed roles? Not on the server, or no
    allowed role → a page saying so.
 3. First time: the member is asked whether it was on this team server before. *Yes* → it types the
@@ -167,7 +192,9 @@ the server was off is not made up later.
    Authorized Apps**; the server notices at the next login.
 
 A commander ties a Discord login to an existing account itself, on **My profile → Discord login**
-(`/me/discord`). Password and name keep working beside it:
+(`/me/discord`). That works even while the Discord login is switched off on `/discord` - it needs
+the application, the guild and the role IDs, not the main switch. Password and name keep working
+beside it:
 
 ![The profile page's Discord login: no Discord login tied to this account yet, and the button to tie one](discord-profile.png)
 
@@ -190,10 +217,15 @@ After the tie, the same page shows the Discord user and the way to take it off a
 
 ## Switching the whole integration off
 
-The main admin finds the switch at the top of the Discord page. Off means: no Discord login, no
-role sync, no webhook message and no daily summary. Nothing is deleted - the settings, the role
-lines and the webhooks stay, and switching it on again brings them back as they were. The side bar
-shows `Discord (off)` meanwhile, so the way back stays visible.
+The main admin finds the switch at the top of the Discord page. Off means: no Discord login and no
+role sync. Nothing is deleted - the settings, the role lines and the webhooks stay, and switching
+it on again brings them back as they were. The side bar shows `Discord (off)` meanwhile, so the way
+back stays visible.
+
+**Webhook messages and the daily summary keep going** unless their own switch is off (2.0.66): both
+are plain POSTs to a URL and need neither the login nor a bot. A server that only wants to announce
+finds into a channel therefore needs no Discord application at all - just a webhook URL and the two
+switches.
 
 ---
 

@@ -476,6 +476,8 @@ def discord_page(request: fastapi.Request, done: str = '', error: str = ''):
 
     with deposits_orm.SessionFactory() as session:
         on = deposits_discord.switched_on(session)
+        hooks_on = deposits_discord.webhooks_on(session)
+        digest_on = deposits_discord.digest_on(session)
 
     message = f'<p class="good">{admin._e(done)}</p>' if done else ''
     problem = f'<p class="bad">{admin._e(error)}</p>' if error else ''
@@ -487,22 +489,46 @@ def discord_page(request: fastapi.Request, done: str = '', error: str = ''):
                    f'{"Turn the Discord integration off" if on else "Turn the Discord integration on"}'
                    f'</button></form>')
     switch_note = (
-        '<p class="dim">Off: no Discord login, no role sync, no webhook message and no daily '
-        'summary. Nothing is deleted - the settings, the role lines and the webhooks wait here, '
-        'and switching on brings them back as they were.</p>' if on else
-        '<p class="bad">The whole Discord integration is off: no Discord login, no role sync, no '
-        'webhook message and no daily summary. The settings below are kept and start working '
-        'again as soon as it is switched on.</p>')
+        '<p class="dim">Off: no Discord login and no role sync. Nothing is deleted - the '
+        'settings, the role lines and the webhooks wait here, and switching on brings them back '
+        'as they were. Webhook messages and the daily summary keep going; they have their own '
+        'switches below.</p>' if on else
+        '<p class="bad">The Discord login and the role sync are off. The settings below are kept '
+        'and start working again as soon as it is switched on. Webhook messages and the daily '
+        'summary are not affected.</p>')
+    # Two switches of their own (2.0.66): a webhook and the daily summary are plain POSTs to a
+    # URL - they need no bot, no app and no guild, so they run while the login is off.
+    def own_switch(name, on_now, title, on_text, off_text):
+        return (f'<form method="post" action="/discord/switch/{name}" class="acts">'
+                f'<input type="hidden" name="on" value="{"0" if on_now else "1"}">'
+                f'<button class="{"danger" if on_now else "primary"}">'
+                f'{on_text if on_now else off_text}</button></form>'
+                f'<p class="{"good" if on_now else "dim"}">{title} is '
+                f'{"on" if on_now else "off"}.</p>')
+
+    hooks_switch = own_switch('webhooks', hooks_on, 'Webhook messages',
+                              'Turn the webhook messages off', 'Turn the webhook messages on')
+    digest_switch = own_switch('digest', digest_on, 'The daily summary',
+                               'Turn the daily summary off', 'Turn the daily summary on')
     switch_panel = (f'<div class="panel" style="padding:16px"><h2>Discord integration</h2>'
-                    f'{switch_note}{switch_form}</div>')
+                    f'{switch_note}{switch_form}'
+                    f'<h2 style="margin-top:18px">Webhook messages and daily summary</h2>'
+                    f'<p class="dim">These two work without the Discord login and without the '
+                    f'main switch: a webhook is a plain POST to its URL, no bot and no app '
+                    f'needed. Each has its own switch here.</p>'
+                    f'{hooks_switch}{digest_switch}</div>')
     secret_hint = (f'<p class="dim">A client secret is stored (ends {admin._e(row["secret_mask"])}). '
                    f'Leave the field empty to keep it, type a new one to replace it.</p>'
                    if row['has_secret'] else
                    '<p class="dim">No client secret stored yet.</p>')
-    bot_hint = (f'<p class="dim">A bot token is stored (ends {admin._e(bot_mask)}).</p>'
+    bot_hint = (f'<p class="dim">A bot token is stored (ends {admin._e(bot_mask)}). The login, '
+                f'the roles and the role sync work without it: they use the Discord app and the '
+                f'member\'s own login. Only "Test connection" asks the bot.</p>'
                 if bot_stored else
-                '<p class="dim">No bot token: "Test connection" then only checks the shape of the '
-                'settings, and the role sync stays off.</p>')
+                '<p class="dim">No bot token, and none is needed: the login and the role sync '
+                'read the member\'s roles with their own Discord login. Only "Test connection" '
+                'would ask a bot, and works without one.</p>')
+    bot_clear_button = (f'<input type="hidden" name="csrf" value="{admin._e(admin._CSRF.get())}">')
     roles = ', '.join(row['role_ids']) or '(none)'
     group_role_choices = ''.join(f'<option value="{r}">{r}</option>'
                                  for r in deposits_discord.GROUP_ROLES)
@@ -542,12 +568,14 @@ as it is written here.</p>
 <label for="sync" class="dim">Role sync</label>
 <label class="check"><input type="checkbox" id="sync" name="sync" value="1"
 {' checked' if sync_on else ''}> Take roles and groups from Discord at every login</label>
-<label for="bot_token" class="dim">Bot token (only for "Test connection" and the role sync)</label>
+<label for="bot_token" class="dim">Bot token (optional: only for "Test connection")</label>
 <input id="bot_token" name="bot_token" type="password" value="" autocomplete="off"
-       placeholder="{'unchanged' if bot_stored else ''}">
+       placeholder="{'unchanged' if bot_stored else 'not needed for the login'}">
 {bot_hint}
 <button class="primary">Save</button>
 </form>
+{f'<form method="post" action="/discord/bot/clear" class="acts">{bot_clear_button}'
+ f'<button class="danger">Remove the stored bot token</button></form>' if bot_stored else ''}
 <form method="post" action="/discord/test"><button>Test connection</button></form>
 </div>
 <p class="dim">The client secret and the bot token are stored encrypted in the database; the page
@@ -631,6 +659,35 @@ def save_digest_time(request: fastapi.Request):
         f'The daily summary goes out at {given[0]:02d}:{given[1]:02d} from now on.'))
 
 
+@admin.app.post('/discord/switch/{name}')
+@admin._csrf
+def switch_part(request: fastapi.Request, name: str):
+    """The webhook messages' or the daily summary's own switch (2.0.66). It does not touch the
+    Discord login: a webhook and a summary are plain POSTs and work without it."""
+    if request.state.account_id != deposits_orm.ACCOUNT_SYSTEM[0]:
+        return admin._text('Not allowed for this account: ask an admin of this team server.', 403)
+
+    if name not in ('webhooks', 'digest'):
+        raise fastapi.HTTPException(404)
+
+    on = (request.state.form.get('on') or '') == '1'
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        if name == 'webhooks':
+            deposits_discord.set_webhooks(session, on)
+        else:
+            deposits_discord.set_digest(session, on)
+        session.commit()
+
+    logger.info(f'admin: discord {name} switched {"on" if on else "off"}')
+
+    return admin._back('/discord?done=' + urllib.parse.quote(
+        ('The webhook messages are on again.' if on else
+         'The webhook messages are off: nothing is posted, the webhooks stay as they are.')
+        if name == 'webhooks' else
+        ('The daily summary is on again.' if on else
+         'The daily summary is off: no summary is posted, the time stays as it is.')))
+
+
 @admin.app.post('/discord/switch')
 @admin._csrf
 def switch_discord(request: fastapi.Request):
@@ -702,21 +759,61 @@ def save_discord(request: fastapi.Request):
     return admin._back('/discord?done=' + urllib.parse.quote('Settings saved.'))
 
 
+@admin.app.post('/discord/bot/clear')
+@admin._csrf
+def clear_bot_token(request: fastapi.Request):
+    """Throw the stored bot token away (2.0.66). Nothing else changes: the login, the roles and
+    the role sync never used it, only "Test connection" did."""
+    if request.state.account_id != deposits_orm.ACCOUNT_SYSTEM[0]:
+        return admin._text('Not allowed for this account: ask an admin of this team server.', 403)
+
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        row = session.get(deposits_orm.Setting, KEY_BOT_TOKEN)
+        if row is not None:
+            session.delete(row)
+        deposits_util.audit(session, 'discord.bot.clear',
+                            actor=admin._admin.get(None) or 'main', subject='bot token')
+        session.commit()
+
+    logger.info('admin: stored discord bot token removed')
+
+    return admin._back('/discord?done=' + urllib.parse.quote(
+        'The bot token is gone. The login and the role sync keep working; "Test connection" '
+        'checks the settings without a bot from now on.'))
+
+
 @admin.app.post('/discord/test')
 @admin._csrf
 def test_discord(request: fastapi.Request):
-    """Ask Discord: is the bot on that guild, and which roles does it have? Shows the roles with
-    their IDs, so the role IDs can be copied from here instead of the Discord client."""
+    """Check the settings. With a bot token: ask Discord whether the bot is on that guild and
+    which roles it has, and show them with their IDs (so the role IDs can be copied from here).
+    Without a bot token (2.0.66): check the shape of the settings and say what a login needs."""
     if request.state.account_id != deposits_orm.ACCOUNT_SYSTEM[0]:
         return admin._text('Not allowed for this account: ask an admin of this team server.', 403)
 
     with deposits_orm.SessionFactory() as session:
         row = _settings_row(session)
         bot = deposits_discord.decrypt(session, deposits_discord._get(session, KEY_BOT_TOKEN))
+        gaps = deposits_discord.missing(session)
 
     if not bot:
-        return admin._back('/discord?error=' + urllib.parse.quote(
-            'No bot token stored: save one first, then test.'))
+        lines = ''.join(f'<tr><td>{admin._e(gap)}</td><td class="bad">missing</td></tr>'
+                        for gap in gaps)
+        done = ''.join(f'<tr><td>{admin._e(what)}</td><td class="good">set</td></tr>'
+                       for what in ('client id', 'client secret', 'guild id',
+                                    'at least one role id') if what not in gaps)
+        redirect = row['redirect_uri'] or '(not set: ask the admin for the redirect URL)'
+
+        return _page('Discord connection', f"""
+<p class="dim">No bot token is stored, so this checks the settings only - that is all the login
+needs.</p>
+<div class="panel"><div class="scroll"><table>
+<tr><th>What the login needs</th><th></th></tr>{done}{lines}</table></div></div>
+<p class="dim">Redirect URL: <span class="mono">{admin._e(redirect)}</span><br>
+The login reads the member's roles with their own Discord login; a bot would only be needed to
+ask Discord about the guild from here.</p>
+<p class="dim"><a href="/discord">Back to the Discord settings</a></p>""", '/discord')
+
     if not row['guild_id']:
         return admin._back('/discord?error=' + urllib.parse.quote('No guild ID stored.'))
 
@@ -742,7 +839,7 @@ def test_discord(request: fastapi.Request):
 # --- the login itself -----------------------------------------------------
 
 @admin.app.get('/discord/login')
-def discord_login(request: fastapi.Request, next: str = '/'):
+def discord_login(request: fastapi.Request, next: str = '/', consent: str = ''):
     """Start the Discord login: a fresh state into a short-lived cookie, then off to Discord."""
     with deposits_orm.SessionFactory() as session:
         on = deposits_discord.enabled(session)
@@ -757,7 +854,9 @@ def discord_login(request: fastapi.Request, next: str = '/'):
         next = '/'
     state = deposits_discord.new_state()
     # next rides in the state cookie: the callback has to know where the browser wanted to go.
-    response = admin._back(deposits_discord.authorize_url(row, state + '|' + next))
+    # consent=1 only when a new scope was added: Discord asks once, then remembers.
+    response = admin._back(deposits_discord.authorize_url(row, state + '|' + next,
+                                                         consent=consent == '1'))
 
     return deposits_discord.state_cookie(response, state + '|' + next)
 
@@ -950,9 +1049,11 @@ def me_discord(request: fastapi.Request, error: str = '', done: str = ''):
         return admin._back('/login')
 
     with deposits_orm.SessionFactory() as session:
-        if not deposits_discord.enabled(session):
+        # The tie does not need the main switch (2.0.66): it needs the app, the guild and the
+        # role list - the same check the login runs.
+        if not deposits_discord.tie_ready(session):
             return admin._back('/me?error=' + urllib.parse.quote(
-                'The Discord login is not set up on this server: ask an admin.'))
+                'Tying a Discord login is not set up on this server: ask an admin.'))
         account = session.get(deposits_orm.Account, request.state.account_id)
         if account is None:
             return admin._back('/login')
@@ -990,9 +1091,9 @@ def me_discord_start(request: fastapi.Request):
         return admin._back('/login')
 
     with deposits_orm.SessionFactory() as session:
-        if not deposits_discord.enabled(session):
+        if not deposits_discord.tie_ready(session):
             return admin._back('/me?error=' + urllib.parse.quote(
-                'The Discord login is not set up on this server: ask an admin.'))
+                'Tying a Discord login is not set up on this server: ask an admin.'))
         row = _settings_row(session)
 
     state = deposits_discord.new_state()

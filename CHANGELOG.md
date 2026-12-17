@@ -1,3 +1,53 @@
+## 2.0.66
+
+Alles aus der Sammelliste vom 2026-12-17 außer der Zweisprachigkeit, dazu die Wünsche zur
+Freigabe je Konto.
+
+- **Rigs über 6 werden gekappt, nicht abgelehnt** (aus dem Original 2.1.3). `MAX_RIGS = 6` steht
+  an einer Stelle (`deposits_orm`); `clean_entry` nimmt 0–99 an und speichert 7–99 als 6,
+  `deposits_cli.py upgrade` kappt gespeicherte Funde (jeder mit neuer `rev`), und der Start
+  verweigert eine Datenbank, auf der das noch aussteht.
+- **Planetentyp von Spansh** (DB **2.0.12**, `body.planet_class`). Neues Modul
+  `deposits_spansh.py`: holt im Hintergrund bis zu 5 Systeme je Lauf (Pause 3600 s), merkt sich
+  erledigte 30 Tage (`spansh_done`) und lässt sich mit `spansh_planet_class=off` abschalten. Der
+  Typ steht als Kürzel (HMC, Rocky, Icy, GG II …) neben dem Planetennamen.
+- **Dichte und Menge in der Fund-Tabelle**, dazu eine **Tonnage-Schätzung** aus Rigs, Dichte und
+  Menge (`deposits_util.tons_left` / `describe_tons`) – dieselbe Rechnung wie im Plugin, nichts
+  wird gespeichert.
+- **Zweite Faltebene: System → Planet → Funde.** Jeder Planet ist ein eigenes `<details>` mit
+  Planetentyp und eigener Tabelle.
+- **Spalten sortierbar** (`?sort=material|location|rigs|density|amount|tons&dir=asc|desc`), die
+  Suche bleibt dabei erhalten.
+- **Kein Verschiebe-Balken mehr**, die Tabelle bricht um (`table-layout: fixed`,
+  `overflow-wrap: anywhere`).
+- **Hinweis für den Haupt-Admin** auf `/deposits`: er sieht alle Namen, die Freigabe ist dort
+  änderbar.
+- **Freigabe je Konto, mit mehreren Zielen.** Auf `/me` wählt jeder selbst, wohin ein neuer Fund
+  zuerst geht: **private** (Vorgabe), **team** oder **eine Gruppe**. Mehrere Gruppen und Commander
+  lassen sich gleichzeitig freigeben, „Take back" nimmt ein einzelnes Ziel zurück
+  (`group:1,commander:4`).
+- **Discord: Webhook-Meldungen und Tagesdigest haben je einen eigenen Schalter.** Beide brauchen
+  weder Login noch Bot – eine Webhook-URL ist ein normales POST.
+- **Verknüpfen eines Discord-Logins braucht den Hauptschalter nicht mehr** (App, Guild und
+  Rollen-IDs genügen).
+- **`prompt=consent` nur noch auf Wunsch** (`/discord/login?consent=1`): Discord fragt einmal,
+  danach geht es direkt zurück.
+- **Bot-Token ganz optional**: *Test connection* prüft ohne Token die Einstellungen, und
+  **Remove the stored bot token** löscht ein gespeichertes (Audit `discord.bot.clear`).
+- **Einmal-Links sind weg** – auch die letzten drei: Einladung (`/commanders` zeigt den Key
+  direkt), neuer Key (Karte *show* / *New key…*) und der Upload-Link der Migration (jetzt ein
+  Dateifeld im Control room, `POST /migration`). Die Seiten `/key/<token>` und `/migrate/<token>`
+  gibt es nicht mehr. Der Migrations-Upload nimmt jede echte 2.0-Datenbank an – die alten
+  Audit-Trigger `audit_no_update` / `audit_no_delete` gelten nicht mehr als fremd.
+- **Wartungsseite beim Update**: `maintenance.html` + `maintenance.json` im Website-Ordner, ein
+  Merker `maintenance.on` schaltet sie ein. `deposits_update.py` setzt den Merker vor dem Stop und
+  nimmt ihn erst ab, wenn `/health` wieder antwortet; `maintenance.json` überlebt jedes Update.
+- **Doku:** `docs/BETRIEB.md` heißt jetzt `docs/OPERATIONS.md` und ist englisch (Abschnitte 1–8,
+  inkl. Wartungsseite und `SERVICE_STOP_PENDING`). `docs/DISCORD.md` sagt jetzt klar, was der Login
+  braucht (App, Guild, Rollen-IDs) und was nicht (Bot), wie man Rollen-IDs ohne Adminrechte
+  bekommt und warum man **nie** `@Rolle` in einen Channel tippt (Ping).
+- **Nebenbei:** Die Seitenleiste zeigt `Discord (off)`, solange die Integration aus ist.
+
 ## 2.0.63
 
 - **`Take in <name>` je Karte war irrefuehrend.** Der Knopf stand auf **jeder** Konto-Karte, also
@@ -178,7 +228,7 @@
 
 ## 2.0.51
 
-- **`docs/BETRIEB.md`: der ARR-Haken, der den Discord-Login bricht.** ARR schreibt von Haus aus
+- **`docs/OPERATIONS.md`: der ARR-Haken, der den Discord-Login bricht.** ARR schreibt von Haus aus
   jeden `Location`-Header in der Antwort auf den eigenen Hostnamen um. Aus der Weiterleitung zu
   `discord.com/oauth2/authorize` wird dann `https://<eigene domain>/oauth2/authorize` - der Browser
   landet in der Rewrite-Regel, ist dort nicht eingeloggt und wird auf `/login` geschickt. Es sieht
@@ -205,7 +255,7 @@
 
 ## 2.0.49
 
-- **`docs/BETRIEB.md`: nginx- und IIS-Anleitung ausgebaut.**
+- **`docs/OPERATIONS.md`: nginx- und IIS-Anleitung ausgebaut.**
   - nginx: Installation von nginx + certbot und der certbot-Aufruf fuer beide Namen.
   - IIS: Servervariablen auch zentral per `allowedServerVariables` in der `web.config`,
     und der haeufigste Fehler benannt - *Require SSL* bzw. eine HTTP-Redirect-Regel auf der
@@ -216,7 +266,7 @@
 
 ## 2.0.48
 
-- **`docs/BETRIEB.md`, Abschnitt "Erreichbar machen" neu** - der SSH-Tunnel war der falsche Rat
+- **`docs/OPERATIONS.md`, Abschnitt "Erreichbar machen" neu** - der SSH-Tunnel war der falsche Rat
   fuer diesen Fork: Freigaben, Gruppen und Webhooks machen die Admins im Team, an verschiedenen
   Rechnern. Die Admin-Seite gehoert also ueber https ins Netz, mit `ADMIN_PROXY` und `ADMIN_TOTP`.
   Neu drin: warum, die drei Header, die ein Proxy setzen muss (und was passiert, wenn einer fehlt),
@@ -228,7 +278,7 @@
 
 ## 2.0.47
 
-- **`docs/BETRIEB.md`** (Phase 5, Betrieb): Einrichten unter Linux und Windows, Betrieb als Dienst
+- **`docs/OPERATIONS.md`** (Phase 5, Betrieb): Einrichten unter Linux und Windows, Betrieb als Dienst
   (systemd-Unit, nssm, getrenntes Stop/Start), Erreichbarkeit mit Caddy fuer die Upload-API und
   die Admin-Seite (`ADMIN_PROXY`, `ADMIN_TOTP`, SSH-Tunnel statt oeffentlicher Login-Seite,
   Firewall, `TEAM_URL`), erste Einrichtung, Sicherung und Wiederherstellen, Update, eine

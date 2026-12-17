@@ -1,0 +1,153 @@
+"""What the site's maintenance page shows - tried against a copy of the repo, never the service.
+
+    python maintenance_probe.py                     # serves ./ copies on port 9081
+    python maintenance_probe.py <folder> <port>
+
+The probe copies the repo's maintenance.html and maintenance.json into a temp folder, writes a
+stand-in web server that behaves like the IIS rule (a marker file redirects every path except
+/health to the page), and asks it with urllib:
+
+  1. no marker        -> / answers normally, /health answers normally
+  2. marker, no json  -> / shows the page with its general sentence, /health still answers
+  3. marker + json    -> the page carries reason, started, until and by
+  4. marker gone      -> / answers normally again
+
+Exit code 0 when every check holds. It touches nothing of the running server: no DB, no .env,
+no ports 9000/9001.
+"""
+import http.cookiejar
+import http.server
+import json
+import os
+import pathlib
+import shutil
+import sys
+import tempfile
+import threading
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the repo root
+MARKER = 'maintenance.on'
+
+
+class Site(http.server.SimpleHTTPRequestHandler):
+    """IIS' rule in small: a marker file next to the page redirects every path but /health."""
+
+    def do_GET(self):
+        root = self.directory
+        path = self.path.split('?')[0]
+        # The page and its json are what the redirect leads to: they stay reachable.
+        free = path in ('/health', '/maintenance.html', '/maintenance.json')
+        if os.path.exists(os.path.join(root, MARKER)) and not free:
+            self.send_response(302)
+            self.send_header('Location', '/maintenance.html')
+            self.end_headers()
+            return
+
+        if self.path == '/health':
+            body = b'{"status": "ok"}'
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if self.path == '/':
+            body = b'<html><body>the admin page</body></html>'
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        super().do_GET()
+
+    def log_message(self, *args):
+        pass
+
+
+def main(folder=HERE, port=9081):
+    work = tempfile.mkdtemp(prefix='maintenance-probe-')
+    for name in ('maintenance.html', 'maintenance.json'):
+        shutil.copy(os.path.join(folder, name), work)
+    marker = os.path.join(work, MARKER)
+    site_json = os.path.join(work, 'maintenance.json')
+
+    handler = lambda *a, **k: Site(*a, directory=work, **k)   # noqa: E731
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', port), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), NoRedirect())
+    base = f'http://127.0.0.1:{port}'
+    problems = []
+
+    def get(path):
+        try:
+            with opener.open(base + path) as answer:
+                return answer.status, answer.headers.get('Location'), answer.read().decode('utf-8')
+        except urllib.error.HTTPError as exc:      # a 302 is the answer to look at here
+            return exc.code, exc.headers.get('Location'), exc.read().decode('utf-8', 'replace')
+
+    def check(name, ok):
+        print(('ok   ' if ok else 'FAIL ') + name)
+        if not ok:
+            problems.append(name)
+
+    # 1. no marker: the site answers as usual
+    status, _, body = get('/')
+    check('no marker: / answers normally', status == 200 and 'the admin page' in body)
+    status, _, body = get('/health')
+    check('no marker: /health answers', status == 200 and 'ok' in body)
+
+    # 2. marker, no json
+    pathlib.Path(marker).write_text('probe\n', encoding='utf-8')
+    os.rename(site_json, site_json + '.away')
+    status, location, _ = get('/')
+    check('marker: / is redirected', status in (301, 302, 303) and location == '/maintenance.html')
+    status, location, _ = get('/login?next=/deposits')
+    check('marker: every path is redirected', location == '/maintenance.html')
+    status, _, body = get('/health')
+    check('marker: /health stays free', status == 200 and 'ok' in body)
+    status, _, body = get('/maintenance.html')
+    check('page: title and reload button', 'under maintenance' in body and 'Reload now' in body)
+    check('page: reads the json, general sentence as a fallback',
+          "fetch('maintenance.json'" in body and 'No details were given' in body)
+    check('page: reloads itself', 'http-equiv="refresh"' in body)
+
+    # 3. marker + json
+    os.rename(site_json + '.away', site_json)
+    site_json_text = json.dumps({'reason': 'Update to 2.0.66', 'started': '2026-12-17T16:00:00+01:00',
+                                 'until': '2026-12-17T16:15:00+01:00', 'by': 'MarcusFKA'})
+    pathlib.Path(site_json).write_text(site_json_text, encoding='utf-8')
+    status, _, body = get('/maintenance.json')
+    data = json.loads(body)
+    status, _, page = get('/maintenance.html')
+    check('json: reason, started, until, by', set(data) == {'reason', 'started', 'until', 'by'})
+    check('page: shows all four fields', all(f'id="{k}"' in page for k in data))
+
+    # 4. marker gone
+    os.remove(marker)
+    status, _, body = get('/')
+    check('marker gone: / answers normally again', status == 200 and 'the admin page' in body)
+
+    server.shutdown()
+    shutil.rmtree(work, ignore_errors=True)
+    print(f'\n{len(problems)} problem(s)' if problems else '\nall checks hold')
+    return 1 if problems else 0
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is the answer to look at, not something to follow."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+if __name__ == '__main__':
+    folder = sys.argv[1] if len(sys.argv) > 1 else HERE
+    port = int(sys.argv[2]) if len(sys.argv) > 2 else 9081
+    sys.exit(main(folder, port))

@@ -333,10 +333,24 @@ def upgrade():
             done = deposits_orm.Setting(name=DEDUPE_DONE, value=now.isoformat(timespec='seconds'))
             session.add(done)
 
+        # 2.1.3: a spot fits 6 rigs. Stored rows with more get 6, each with a new rev, so the
+        # plugins download the 6. The server does not start on a db that still has them.
+        # deposits_orm.MAX_RIGS, not deposits_server's: that module refuses to import on a db
+        # that still needs this very upgrade.
+        capped = session.scalars(sa.select(Deposit)
+                                 .where(Deposit.rigs > deposits_orm.MAX_RIGS)
+                                 .order_by(Deposit.id)).all()
+        for row in capped:
+            row.rigs = deposits_orm.MAX_RIGS
+            row.rev = deposits_util.next_rev(session)
+
         session.commit()
 
     print(f'Merged duplicates: {removed} rows removed, {len(rows) - removed} deposits, '
           f'{len(unnumbered)} given a rev')
+    if capped:
+        print(f'Capped to {deposits_orm.MAX_RIGS} rigs: {len(capped)} deposits '
+              f'(each with a new rev)')
     if lines:
         print(f'{lines[-1]}, once (setting {DEDUPE_DONE}); list: {_dedupe_log(lines, now)}')
 
@@ -394,7 +408,12 @@ def disable(name):
 
 def _server_up():
     """Whether a server answers /health on HOST:PORT from .env (0.0.0.0 asked on 127.0.0.1),
-    any status."""
+    any status. A copy of the db elsewhere (DEPOSITS_DB) is upgraded beside the running server,
+    so that check is skipped then."""
+    if os.path.abspath(deposits_orm.DB_FILEPATH) != os.path.abspath(
+            deposits_orm.DB_FILEPATH_DEFAULT):
+        return False
+
     host = deposits_config.get('HOST', '127.0.0.1')
     if host in ('0.0.0.0', '::'):
         host = '127.0.0.1'
