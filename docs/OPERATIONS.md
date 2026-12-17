@@ -507,7 +507,10 @@ beside it, and a marker file `maintenance.on` that switches it on.
    **Where the marker goes:** the folder of the site's `maintenance.json`, which is the site root
    from step 1 - not necessarily the repository (2.0.67; before that the marker was written into
    the repository and the site never saw it). Name the folder yourself when it is somewhere else,
-   in `.env` or in the service's environment:
+   in `.env` or in the service's environment. **`.env` is enough since 2.0.70:** before that the
+   update read only the process environment, which a `cmd` window does not fill from `.env`, so
+   the marker landed in the repository again and the site answered 502 instead of the page during
+   the update (seen live on 2026-12-17 - the line was in `.env` and still ignored):
 
    ```
    MAINTENANCE_MARKER=C:\inetpub\rhino

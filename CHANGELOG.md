@@ -1,3 +1,14 @@
+## 2.0.70
+
+- **Die Wartungsseite erscheint jetzt wirklich beim Update.** `update.bat` schrieb den Merker
+  `maintenance.on` in den **Repo-Ordner**, nicht in den Website-Ordner: `MAINTENANCE_MARKER` stand
+  in `.env`, aber `deposits_update.py` las nur die Umgebungsvariable – und `.env` wird von `cmd`
+  nicht exportiert. IIS sah den Merker deshalb nie, und während der Server weg war, bekam jeder
+  Besucher die Fehlerseite von IIS (HTTP 502) statt der Wartungsseite. Live nachgewiesen am
+  2026-12-17: `/health` 502, `/login` normal. Jetzt liest `deposits_update.py` den Pfad aus `.env`
+  (`_marker_from_config()`, wie die übrigen Einstellungen), Merker an → Wartungsseite auf `/`,
+  `/login`, `/deposits`; Merker weg → alles wieder normal.
+
 ## 2.0.69
 
 - **Die Blacklist gehört dem Haupt-Login allein.** Sie hält Funde vor dem ganzen Team zurück, also

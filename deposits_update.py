@@ -23,7 +23,7 @@ import time
 import urllib.request
 import zipfile
 
-VERSION = '2.0.69'
+VERSION = '2.0.70'
 
 # Newest release tag of the server's last check (deposits_server._update_check).
 found = None
@@ -52,7 +52,24 @@ TIMEOUT_S = 20
 # The marker belongs in the website's root folder, not necessarily in the repo (2.0.67): the repo
 # is not served under IIS, so a marker here was never seen. MAINTENANCE_MARKER in the environment
 # names the folder of the website; the folder holding `maintenance.json` is taken when it is not.
-MAINTENANCE_MARKER = os.environ.get('MAINTENANCE_MARKER') or os.path.join(HERE, 'maintenance.on')
+def _marker_from_config():
+    """`MAINTENANCE_MARKER` from the environment or .env, or ''. Read here and not only from
+    os.environ: .env is not exported to a shell, so `update.bat` (which only reads .env for its
+    own process) wrote the marker into the repo - where IIS never looks - and the maintenance
+    page never appeared while the server was away (found on 2026-12-17, live update)."""
+    given = os.environ.get('MAINTENANCE_MARKER', '')
+    if given:
+        return given
+
+    try:
+        import deposits_config
+
+        return deposits_config.get('MAINTENANCE_MARKER', '')
+    except Exception:
+        return ''
+
+
+MAINTENANCE_MARKER = _marker_from_config() or os.path.join(HERE, 'maintenance.on')
 MAINTENANCE_WAIT_S = 60
 SITE_FILE = 'maintenance.json'
 SITE_FILES = ('maintenance.html', SITE_FILE)
@@ -63,7 +80,7 @@ def _site_marker():
     a folder, or the file itself. Without it, the folder of the website's copy of the two page
     files - the one that is not the repo's own copy, since the repo is not served under IIS.
     Falls back to the repo's own marker (a site served straight from the repo)."""
-    given = os.environ.get('MAINTENANCE_MARKER') or MAINTENANCE_MARKER
+    given = _marker_from_config() or MAINTENANCE_MARKER
     if os.path.isdir(given) or not given.lower().endswith('.on'):
         return os.path.join(given, 'maintenance.on')
 
