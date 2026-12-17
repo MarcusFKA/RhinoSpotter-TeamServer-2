@@ -68,7 +68,11 @@ def _numbers(tag):
 def latest():
     """Tag of the newest release, or None (no network, no release, not X.Y.Z)."""
     try:
-        with urllib.request.urlopen(f'{RELEASES}/releases/latest', timeout=TIMEOUT_S) as answer:
+        # GitHub answers a request without a User-Agent with 403; Python's default one is not
+        # that, but a proxy or a mirror may drop it. The name goes along.
+        request = urllib.request.Request(f'{RELEASES}/releases/latest',
+                                         headers={'User-Agent': f'RhinoSpotter-TeamServer/{VERSION}'})
+        with urllib.request.urlopen(request, timeout=TIMEOUT_S) as answer:
             final = answer.geturl()
     except OSError:
         return None
