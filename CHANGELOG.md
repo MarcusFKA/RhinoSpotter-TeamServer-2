@@ -1,3 +1,16 @@
+## 2.0.75
+
+- **Der Control room gehört dem Haupt-Login allein.** Ein Commander mit Rolle `admin` bekommt
+  keinen Eintrag mehr dafür - weder auf `/home` noch auf `/` (Entscheidung des Users:
+  „alle Admins sollen den Link verlieren. Das ist und bleibt alleinige Sache des Main-Admins").
+  Bis 2.0.74 ersetzte `_page()` bei ihm `href="/home"` durch `href="/"`, und `/` schickt ihn auf
+  `/home` - er kam also über die Startseite an, bei jedem Klick. Jetzt fällt der Eintrag aus der
+  Leiste; `/` und `/home` bleiben als Adressen erreichbar, sie stehen nur nicht mehr im Menü.
+  Alle anderen Admin-Seiten bleiben ihm (Deposits, Commanders, Accounts, Groups, Requests,
+  Invitations, Audit log).
+- **Test 13.7/13.8** in `e2e/phase1_e2e.py`: der Haupt-Login behält `href="/home"`, ein Commander
+  hat keinen Control-room-Eintrag.
+
 ## 2.0.74
 
 - **Der Haupt-Login bekommt seinen Control-room-Link zurück.** Beim Einbau des Maintenance-Punkts

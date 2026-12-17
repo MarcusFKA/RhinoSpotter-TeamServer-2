@@ -188,11 +188,15 @@ def main():
     check(13.4, '</nav>' in home and home.index('Log out') < home.index('</nav>'),
           'Log out is inside the side bar\'s navigation, below the last link')
 
-    # --- 13d2) the main login keeps its own control room link (found 2026-12-17): a commander
-    # with the admin role got "/" instead of "/home", and so did the main login by mistake
+    # --- 13d2) the control room belongs to the main login alone (user's decision 2026-12-17:
+    # "alle Admins sollen den Link verlieren"): the main login keeps its entry, a commander with
+    # role admin has none - not for "/home" and not for "/" either (until 2.0.74 the entry
+    # pointed at "/" and sent him through the start page on every click).
     status, home = call(admin_op, '/home')
     check(13.7, status == 200 and 'href="/home"' in home,
           f'the main login\'s side bar links to /home ({status})')
+    check(13.8, 'Control room' not in own_pages and 'href="/home"' not in own_pages,
+          'a plain commander has no control room entry either')
 
     # --- 13e) the maintenance page by hand (2.0.73): the main login switches it on, and it stays
     # on until it switches it off - an update of the server must not end it

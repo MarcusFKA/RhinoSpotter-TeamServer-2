@@ -16,6 +16,7 @@ import ipaddress
 import logging
 import math
 import os
+import re
 import secrets
 import socket
 import threading
@@ -743,12 +744,12 @@ def _page(title, body, here='', admin=None, message='', status_code=200):
 
     links = ''.join(f'<a href="{href}"{" class=on" if href == here else ""}>{label}</a>'
                     for href, label in _nav(admin))
-    # Only the main login has a control room; "/" sends every other login to where it belongs.
-    # `who == ''` is the main login itself - asking the rule instead left it without that name
-    # and pointed its own link at "/" (found on 2026-12-17, reported by the user).
-    login = _admin.get(None)
-    if login is not None and login != '' and _allowed(NEEDS_ADMIN):
-        links = links.replace('href="/home"', 'href="/"')
+    # The control room belongs to the main login alone - the user's decision on 2026-12-17
+    # ("alle Admins sollen den Link verlieren"). A commander with role admin keeps every other
+    # admin page; "/" still leads him to his own deposits, it is just not a menu entry. (Until
+    # 2.0.74 the entry pointed at "/" for him, which sent him through the start page each time.)
+    if _admin.get(None) != '':
+        links = re.sub(r'<a href="/home"(?:#backups)?"[^>]*>[^<]*</a>', '', links)
     who = _who_box()
     if not message:
         message = _pending_message()
