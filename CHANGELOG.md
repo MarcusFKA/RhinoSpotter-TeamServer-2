@@ -1,5 +1,9 @@
 ## 2.0.67
 
+> **Language:** from 2.0.67 on, the text of a GitHub release is written in English, like the
+> rest of this file and `docs/OPERATIONS.md`. The entries below are still German; they are
+> translated the next time this version is described.
+
 - **Die Wartungsseite wurde beim Update nie gezeigt – es kam Cloudflares `502 Bad Gateway`.** Der
   Merker `maintenance.on` wurde in den **Repo-Ordner** geschrieben, `maintenance.html` und
   `maintenance.json` liegen unter IIS aber im **Website-Ordner** – die Regel hat den Merker also nie
