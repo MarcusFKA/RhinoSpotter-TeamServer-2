@@ -11,6 +11,7 @@ stand-in web server that behaves like the IIS rule (a marker file redirects ever
   2. marker, no json  -> / shows the page with its general sentence, /health still answers
   3. marker + json    -> the page carries reason, started, until and by
   4. marker gone      -> / answers normally again
+  5. a site copy in a folder of its own -> the marker goes there, not into the repo (2.0.67)
 
 Exit code 0 when every check holds. It touches nothing of the running server: no DB, no .env,
 no ports 9000/9001.
@@ -29,6 +30,7 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the repo root
 MARKER = 'maintenance.on'
+SITE = os.path.join(tempfile.gettempdir(), 'rhinospotter-site')
 
 
 class Site(http.server.SimpleHTTPRequestHandler):
@@ -67,6 +69,31 @@ class Site(http.server.SimpleHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+def marker_where():
+    """The site's page files in a folder of their own (as IIS serves them): _site_marker() has to
+    name that folder. The repo's own marker is not touched - the check puts one there only if
+    there is none and removes it again."""
+    shutil.rmtree(SITE, ignore_errors=True)
+    os.makedirs(SITE)
+    for name in ('maintenance.html', 'maintenance.json'):
+        shutil.copy(os.path.join(HERE, name), SITE)
+
+    repo_marker = os.path.join(HERE, MARKER)
+    had_repo_marker = os.path.exists(repo_marker)
+    os.environ['MAINTENANCE_MARKER'] = os.path.join(SITE, MARKER)
+
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import deposits_update
+
+    seen = deposits_update._site_marker()
+    if os.path.exists(seen):
+        os.remove(seen)
+
+    return seen == os.path.join(SITE, MARKER) and not (
+        not had_repo_marker and os.path.exists(repo_marker))
 
 
 def main(folder=HERE, port=9081):
@@ -135,7 +162,12 @@ def main(folder=HERE, port=9081):
     check('marker gone: / answers normally again', status == 200 and 'the admin page' in body)
 
     server.shutdown()
+
+    # 5. where the marker goes when the site is not the repo (2.0.67)
+    check('site copy: the marker goes beside the site files, not into the repo', marker_where())
+
     shutil.rmtree(work, ignore_errors=True)
+    shutil.rmtree(SITE, ignore_errors=True)
     print(f'\n{len(problems)} problem(s)' if problems else '\nall checks hold')
     return 1 if problems else 0
 

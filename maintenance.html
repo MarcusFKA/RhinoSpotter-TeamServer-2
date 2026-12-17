@@ -80,27 +80,29 @@
         show('hint', 'Back in about ' + minutes + (minutes === 1 ? ' minute.' : ' minutes.'));
       }
     }
-    fetch('maintenance.json', {cache: 'no-store'})
+    function start(data) {
+      if (!data) { document.getElementById('nothing').hidden = false; return; }
+      var any = false;
+      ['reason', 'by'].forEach(function (key) {
+        if (data[key]) { show(key, String(data[key])); any = true; }
+      });
+      if (data.started) { show('started', when(data.started)); any = true; }
+      if (data.until) {
+        show('until', when(data.until));
+        var date = new Date(data.until);
+        if (!isNaN(date)) { until = date; }
+        any = true;
+      }
+      document.getElementById('details').hidden = !any;
+      document.getElementById('nothing').hidden = any;
+      tick();
+    }
+    // No cache option: some web servers refuse a fetch with one, and the file is small. A page
+    // that was redirected to (IIS' rule) has no other way to see the file (2.0.67).
+    fetch('maintenance.json')
       .then(function (answer) { return answer.ok ? answer.json() : null; })
-      .then(function (data) {
-        if (!data) { document.getElementById('nothing').hidden = false; return; }
-        var any = false;
-        ['reason', 'by'].forEach(function (key) {
-          if (data[key]) { show(key, String(data[key])); any = true; }
-        });
-        if (data.started) { show('started', when(data.started)); any = true; }
-        if (data.until) {
-          show('until', when(data.until));
-          var date = new Date(data.until);
-          if (!isNaN(date)) { until = date; }
-          any = true;
-        }
-        document.getElementById('details').hidden = !any;
-        document.getElementById('nothing').hidden = any;
-        tick();
-      })
+      .then(start)
       .catch(function () { document.getElementById('nothing').hidden = false; });
-    setInterval(tick, 15000);
   })();
 </script>
 </body>

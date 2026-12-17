@@ -1,3 +1,25 @@
+## 2.0.67
+
+- **Die Wartungsseite wurde beim Update nie gezeigt – es kam Cloudflares `502 Bad Gateway`.** Der
+  Merker `maintenance.on` wurde in den **Repo-Ordner** geschrieben, `maintenance.html` und
+  `maintenance.json` liegen unter IIS aber im **Website-Ordner** – die Regel hat den Merker also nie
+  gesehen, und der Proxy fragte ins Leere. Jetzt schreibt `deposits_update.py` den Merker in den
+  Ordner der Wartungsseite:
+  - `MAINTENANCE_MARKER` (`.env` oder Umgebung) nennt den Ordner, oder die Datei selbst.
+  - ohne diese Angabe: der Ordner neben dem Repo, in dem `maintenance.html` **und**
+    `maintenance.json` liegen (`repo\web\`, `repo\inetpub\wwwroot\`, sonst das Repo selbst für
+    eine Website, die direkt daraus bedient wird).
+  - Das Update **sagt**, welchen Pfad es genommen hat (`Maintenance page is on (<Pfad>)`), und die
+    Meldung, die zum Löschen auffordert, nennt denselben Pfad.
+- **Die Seite lädt `maintenance.json` ohne `cache: 'no-store'`** – manche Webserver lehnen einen
+  solchen `fetch` ab; die Felder (Grund, Beginn, Ende, von wem) blieben dann leer, obwohl die
+  Datei da ist. Ein Fehler beim Laden zeigt jetzt die allgemeine Zeile statt einer leeren Karte.
+- **`e2e/maintenance_probe.py` prüft den Ort des Merkers mit**: eine Website-Kopie in einem eigenen
+  Ordner bekommt den Merker dort, nicht im Repo.
+- **Doku:** `docs/OPERATIONS.md` sagt jetzt, dass der Repo-Ordner unter IIS **nicht** das
+  Website-Root ist, dass die zwei Dateien also in den Website-Ordner kopiert werden müssen, und wie
+  `MAINTENANCE_MARKER` gesetzt wird.
+
 ## 2.0.66
 
 Alles aus der Sammelliste vom 2026-12-17 außer der Zweisprachigkeit, dazu die Wünsche zur

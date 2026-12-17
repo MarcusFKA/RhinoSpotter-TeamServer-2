@@ -429,8 +429,9 @@ The repository ships a page for exactly that moment: `maintenance.html` with `ma
 beside it, and a marker file `maintenance.on` that switches it on.
 
 1. **Put both files where the site is served from** - the site root of the website that faces the
-   internet, next to `web.config`. (A copy of the repository is fine as site root; the server
-   itself does not read these files.)
+   internet, next to `web.config`. The repository folder is **not** the site root under IIS (only
+   the reverse proxy lives there), so copying them into the site root is a step of its own. The
+   server itself does not read these files.
 2. **Fill in `maintenance.json`** (the shipped one is a template):
 
    ```json
@@ -463,7 +464,21 @@ beside it, and a marker file `maintenance.on` that switches it on.
 4. **`update.bat` / `update.sh` switch it on and off themselves** (2.0.66): `deposits_update.py`
    writes `maintenance.on` before it stops the server and removes it once `/health` answers again.
    A restart that goes wrong leaves the marker in place - then the page keeps telling every
-   visitor what is going on instead of IIS's 502, and the next run of the update removes it first.
+   visitor what is going on instead of a 502, and the next run of the update removes it first.
+
+   **Where the marker goes:** the folder of the site's `maintenance.json`, which is the site root
+   from step 1 - not necessarily the repository (2.0.67; before that the marker was written into
+   the repository and the site never saw it). Name the folder yourself when it is somewhere else,
+   in `.env` or in the service's environment:
+
+   ```
+   MAINTENANCE_MARKER=C:\inetpub\rhino
+   ```
+
+   A folder or the file itself both work. The update prints the path it used
+   (`Maintenance page is on (<path>)`), and the message that asks you to delete the marker names it
+   too. `maintenance.on` is never overwritten by an update and never deleted by one that did not
+   write it.
 5. **Planned maintenance without an update:** create `maintenance.on` by hand (`type NUL >
    maintenance.on` on Windows, `touch maintenance.on` on Linux), edit the json, and delete the
    marker when you are done. The marker is the only switch.
@@ -472,8 +487,8 @@ beside it, and a marker file `maintenance.on` that switches it on.
 (or `@maintenance` with `try_files`), `location = /health` excluded.
 
 `python e2e/maintenance_probe.py` checks the page and the rule against a copy of the two files:
-redirect with the marker, `/health` free, the json fields shown, and everything normal again
-without the marker.
+redirect with the marker, `/health` free, the json fields shown, everything normal again without
+the marker, and the marker of a site copy going into the site's own folder.
 
 ---
 
