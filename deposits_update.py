@@ -81,6 +81,169 @@ def _site_marker():
     return os.path.join(candidates[0] if candidates else HERE, 'maintenance.on')
 
 
+def _numbers(tag):
+    """'v1.2.3' -> (1, 2, 3); None when the tag is not X.Y.Z."""
+    match = re.fullmatch(r'v?(\d+)\.(\d+)\.(\d+)', tag or '')
+    if not match:
+        return None
+
+    return tuple(int(n) for n in match.groups())
+
+
+def latest():
+    """Tag of the newest release, or None (no network, no release, not X.Y.Z)."""
+    try:
+        # GitHub answers a request without a User-Agent with 403; Python's default one is not
+        # that, but a proxy or a mirror may drop it. The name goes along.
+        request = urllib.request.Request(f'{RELEASES}/releases/latest',
+                                         headers={'User-Agent': f'RhinoSpotter-TeamServer/{VERSION}'})
+        with urllib.request.urlopen(request, timeout=TIMEOUT_S) as answer:
+            final = answer.geturl()
+    except OSError:
+        return None
+
+    match = re.search(r'/releases/tag/([^/?#]+)$', final)
+    if not match or not _numbers(match.group(1)):
+        return None
+
+    return match.group(1)
+
+
+def newer(tag):
+    """Whether `tag` is a release after VERSION."""
+    return _numbers(tag) is not None and _numbers(tag) > _numbers(VERSION)
+
+
+def refresh(now=None, every=CHECK_EVERY_S):
+    """Ask GitHub for the newest release when the last answer is older than `every` seconds, and
+    keep it in `found`. Called when an admin page is opened: the thread in deposits_server asks
+    once a day, so a release published while the server runs stayed unseen for up to a day
+    (2.0.54). A failed ask keeps the old answer: a moment without network is no release."""
+    global found, checked
+
+    moment = time.monotonic() if now is None else now
+    if checked and moment - checked < every:
+        return found
+
+    tag = latest()
+    if tag is not None or not checked:
+        found = tag
+
+    checked = moment
+
+    return found
+
+
+def _answers():
+    """Whether the server answers /health on HOST:PORT of .env
+    (0.0.0.0 / :: asked on 127.0.0.1)."""
+    import deposits_config
+
+    host = deposits_config.get('HOST', '127.0.0.1')
+    if host in ('0.0.0.0', '::', ''):
+        host = '127.0.0.1'
+
+    url = f'http://{host}:{deposits_config.get("PORT", 9000)}/health'
+
+    try:
+        with urllib.request.urlopen(url, timeout=5) as answer:
+            return answer.status == 200
+    except OSError:
+        return False
+
+
+def _service():
+    """The Windows service that runs this folder (nssm), or None. A service starts the server
+    itself at boot, so an update must not stop or start a process of its own."""
+    if os.name != 'nt':
+        return None
+
+    try:
+        import winreg
+    except ImportError:
+        return None
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r'SYSTEM\CurrentControlSet\Services') as services:
+            for index in range(winreg.QueryInfoKey(services)[0]):
+                name = winreg.EnumKey(services, index)
+                try:
+                    with winreg.OpenKey(services, name + r'\Parameters') as params:
+                        app = winreg.QueryValueEx(params, 'Application')[0]
+                except OSError:
+                    continue
+                if os.path.normcase(str(app)) != os.path.normcase(os.path.join(HERE, 'run_server.bat')):
+                    continue
+                with winreg.OpenKey(services, name) as key:
+                    start = winreg.QueryValueEx(key, 'Start')[0]
+                return name, start == 2
+    except OSError:
+        return None
+
+    return None
+
+
+def _admin_rights():
+    """Whether this process runs elevated. Windows lets only an administrator start or stop a
+    service, so an update in a normal window cannot do it."""
+    if os.name != 'nt':
+        return True
+
+    try:
+        import ctypes
+
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except (AttributeError, OSError):
+        return False
+
+
+def _nssm(*args):
+    """Run nssm with `args`; (code, output). nssm is on the PATH (the service page says how);
+    else the copy that runs the service is used."""
+    exe = shutil.which('nssm') or r'C:\Program Files\nssm-2.24\win64\nssm.exe'
+    try:
+        done = subprocess.run([exe, *args], capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, f'{type(exc).__name__}: {exc}'
+
+    # nssm writes UTF-16 with a byte-order mark; without it the text is unreadable.
+    raw = (done.stdout or b'') + (done.stderr or b'')
+    for encoding in ('utf-16', 'utf-8', 'oem'):
+        try:
+            return done.returncode, raw.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+
+    return done.returncode, raw.decode('utf-8', 'replace')
+
+
+def _service_stop(name):
+    """Stop the service and wait until Windows says it stopped; (ok, output). nssm itself gives
+    up early with "Unexpected status SERVICE_STOP_PENDING" - the service is still stopping, so
+    this waits for it instead."""
+    _nssm('stop', name)
+    out = ''
+    # The stop timeout of the unit is 30 s (AppStopMethod*); give it 90 s.
+    for _ in range(90):
+        _, out = _nssm('status', name)
+        if 'SERVICE_STOPPED' in out:
+            return True, out
+
+        time.sleep(1)
+
+    return False, out
+
+
+def _service_restart(name):
+    """Stop the service and start it again: the new files must be loaded. (code, output)."""
+    ok, out = _service_stop(name)
+    if not ok:
+        return 1, f'still not stopped after 90 s ({out.strip()})'
+
+    return _nssm('start', name)
+
+
 def _maintenance_on():
     """Set the marker, so the site shows the maintenance page while the server is away."""
     marker = _site_marker()
