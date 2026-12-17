@@ -456,6 +456,9 @@ beside it, and a marker file `maintenance.on` that switches it on.
        <add input="{REQUEST_URI}" pattern="^/health/?$" negate="true" />
      </conditions>
      <action type="Rewrite" url="/maintenance.html" appendQueryString="false" />
+     <serverVariables>
+       <set name="RESPONSE_Cache-Control" value="no-store, must-revalidate" />
+     </serverVariables>
    </rule>
    ```
 
@@ -477,6 +480,18 @@ beside it, and a marker file `maintenance.on` that switches it on.
      json have to be readable.
    - **`{REQUEST_URI}` `negate="true"` for `/health`** - the health check has to stay honest while
      the server is away. IIS answers it with 502 then, which is what a monitor should see.
+   - **`RESPONSE_Cache-Control: no-store` on the maintenance answer (2.0.68).** Without it IIS
+     kept the maintenance page for the address it last answered with, and `/` still showed the
+     maintenance page for minutes after the marker was gone - the request never reached the team
+     server, so its own `no-store` could not help. With the header the browser reloads, and the
+     site is back the moment the marker is. It needs the server variable to be allowed: in IIS
+     Manager, *URL Rewrite -> View Server Variables -> Add* `RESPONSE_Cache-Control` (or
+     `appcmd set config -section:system.webServer/rewrite/allowedServerVariables
+     /+"[name='RESPONSE_Cache-Control']"`), otherwise the rule is refused with HTTP 500.52.
+     `/health` is not touched: the rule's second condition keeps it out.
+   - **After editing `web.config`, touch it once** (`touch web.config`, or save it in an editor):
+     the running site kept the old rule set in the test on 2026-12-17 and only read the file again
+     when its timestamp changed - `iisreset` was not needed.
    - **The start page (`/`) needs no rule of its own since 2.0.68.** `/` is a page of the server
      that answers without a session (the way in, the status, the newest upload); a signed-in
      visitor is sent on from there to the control room or to the deposits. So the one rule above
