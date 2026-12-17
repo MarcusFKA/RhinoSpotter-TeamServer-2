@@ -707,6 +707,68 @@ def main():
                   'the picker marks what is already shared')
             check(47, f'name="untake" value="group:{squad_id}"' in page,
                   'each shared target has its own Take back in the fold')
+
+            # --- "new" on the Deposits page (2.0.77): since the last visit, unless the last
+            # login is younger than the account's threshold (18 hours by default).
+            import datetime
+            now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+            with deposits_orm.SessionFactory() as session:
+                account = session.scalar(sqlalchemy.select(deposits_orm.Account)
+                                         .where(deposits_orm.Account.name == 'CMDR Ada'))
+                deposit = session.get(deposits_orm.Deposit, 1)
+                deposit.uploaded_time = now - datetime.timedelta(minutes=5)
+                account.deposits_seen = now - datetime.timedelta(days=1)
+                account.last_login = now - datetime.timedelta(days=1)
+                account.login_before = now - datetime.timedelta(days=2)
+                session.commit()
+                account_id = account.id
+
+            status, page = ada_ui.page('/deposits')
+            check(48, status == 200 and 'src="/new.gif"' in page,
+                  f'a find after the last visit carries the new picture ({status})')
+            found = re.search(r'My deposits(?: \((\d+)\))?', page)
+            check(49, found is not None and found.group(1) is not None and int(found.group(1)) >= 1,
+                  f'the side bar counts them behind My deposits ({found.group(0) if found else "-"})')
+
+            status, page = ada_ui.page('/deposits')
+            check(50, 'src="/new.gif"' not in page and 'Deposits (1)' not in page,
+                  'a second look: it is no longer new')
+
+            # A login a few hours ago does not count as a visit: the login before it decides.
+            with deposits_orm.SessionFactory() as session:
+                account = session.get(deposits_orm.Account, account_id)
+                account.deposits_seen = now - datetime.timedelta(minutes=10)
+                account.last_login = now - datetime.timedelta(hours=3)
+                account.login_before = now - datetime.timedelta(days=2)
+                session.commit()
+            status, page = ada_ui.page('/deposits')
+            check(51, 'src="/new.gif"' in page,
+                  'a login three hours ago does not hide it (the login before counts)')
+
+            # The same login older than the threshold: the visit decides, so nothing is new.
+            with deposits_orm.SessionFactory() as session:
+                account = session.get(deposits_orm.Account, account_id)
+                account.deposits_seen = now
+                account.last_login = now - datetime.timedelta(hours=30)
+                account.login_before = now - datetime.timedelta(days=2)
+                session.commit()
+            status, page = ada_ui.page('/deposits')
+            check(52, 'src="/new.gif"' not in page,
+                  'a login older than 18 hours: the last visit decides')
+
+            # The filter shows only what is new.
+            with deposits_orm.SessionFactory() as session:
+                account = session.get(deposits_orm.Account, account_id)
+                account.deposits_seen = now - datetime.timedelta(days=1)
+                account.last_login = now - datetime.timedelta(days=3)
+                account.login_before = now - datetime.timedelta(days=4)
+                session.commit()
+            status, page = ada_ui.page('/deposits?new=1')
+            check(53, status == 200 and 'Only new since' in page and 'src="/new.gif"' in page,
+                  f'the filter "Only new" narrows the list ({status})')
+            status, page = ada_ui.page('/deposits?new=1')
+            check(54, status == 200 and 'Nothing found' in page,
+                  'and after that look it is empty')
             ada_ui.close()
         finally:
             ui.close()

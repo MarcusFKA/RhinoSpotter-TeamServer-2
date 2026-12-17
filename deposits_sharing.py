@@ -529,3 +529,59 @@ def share_changes(session, commander_id, after, limit):
         (revoked if event.revoked else granted).append(event.deposit_id)
 
     return (rows[-1].rev if rows else after), revoked, granted
+
+
+# --- "new" on the Deposits page (2.0.77) -------------------------------------------------------
+# A find is new for an account when it arrived after the moment that account last looked at the
+# page - but a login a few hours ago does not count as a visit, or a spotter who logs in every
+# evening would never see anything as new. The user's rule (2026-12-17): "since my last visit,
+# unless the last login was less than 18 hours ago" - then the login before it counts.
+
+NEW_AFTER_HOURS = 18
+
+
+def new_after_hours(account):
+    """The account's own threshold in hours; NULL or nonsense: the default (18)."""
+    try:
+        hours = int(account.new_after_hours)
+    except (TypeError, ValueError):
+        return NEW_AFTER_HOURS
+
+    return hours if hours >= 0 else NEW_AFTER_HOURS
+
+
+def new_since(account, now=None):
+    """The moment "new" starts for this account, or None when nothing counts as new yet.
+
+    * nothing stored (an account that never opened the page): None - not everything is new
+    * the last login is younger than the threshold: the login before it (`login_before`), and
+      when there is none, the stored `deposits_seen`
+    * otherwise the stored `deposits_seen`
+    """
+    now = now or datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    seen = getattr(account, 'deposits_seen', None)
+    login = getattr(account, 'last_login', None)
+    if login is not None and login > now - datetime.timedelta(hours=new_after_hours(account)):
+        return getattr(account, 'login_before', None) or seen
+
+    return seen
+
+
+def seen_now(session, account, now=None):
+    """The account has the page open: its finds stop being new after this moment."""
+    account.deposits_seen = (now or datetime.datetime.now(datetime.timezone.utc)
+                             .replace(tzinfo=None))
+
+
+def new_count(session, account, names=(), since=None):
+    """How many finds the account would see as new (0 without a starting point). `since`: the
+    moment the caller already read (the page being drawn); without it, read now."""
+    since = since if since is not None else new_since(account)
+    if since is None or not names:
+        return 0
+
+    Deposit = deposits_orm.Deposit
+    statement = (sqlalchemy.select(sqlalchemy.func.count(Deposit.id))
+                 .where(visible_condition(names[0].id), Deposit.uploaded_time > since))
+
+    return session.scalar(statement) or 0

@@ -178,6 +178,10 @@ def login(session, account, client=None):
     row = deposits_orm.Session(token_hash=_token_hash(token), account_id=account.id,
                                commander_id=main, csrf_hash=_token_hash(csrf),
                                created_time=now, seen_time=now, client=short_client(client))
+    # The two dates the Deposits page reads as "new" (2.0.77): the login before this one, and
+    # this one - `last_login` is the moment it replaced.
+    account.login_before = account.last_login
+    account.last_login = now
     session.add(row)
     session.flush()
     deposits_util.audit(session, 'login', account_id=account.id, actor=account.name,

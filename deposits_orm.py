@@ -181,6 +181,13 @@ class Account(Declarative_Base):
     # deposits_auth.hash_password; NULL until the person set one.
     password_hash:  Mapped[str | None] = mapped_column(String(255), nullable=True)
     last_login:     Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    # When this account last had the Deposits page open: what counts as "new" there (2.0.77).
+    deposits_seen:  Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    # The login before last_login - "new" starts here when the last login is younger than the
+    # account's threshold, so a login a few hours ago does not empty the list of new finds.
+    login_before:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    # Hours a login has to be old before it counts as a visit; NULL: the default (18).
+    new_after_hours: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     # Admin let the account in; NULL: still waiting.
     approved_time:  Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
@@ -516,7 +523,7 @@ class Setting(Declarative_Base):
 
 # Release that last changed the schema: setting 'db_version', written by create_tables() and
 # upgrade. A db without it is from before 1.5.0.
-DB_VERSION = '2.0.12'
+DB_VERSION = '2.0.13'
 
 # Rigs a spot holds at most (RhinoSpotter's MAX_RIGS). A stored row above it is capped by
 # `upgrade`, and the server does not start until then (2.1.3).
@@ -550,7 +557,10 @@ ADDED_COLUMNS = (('body', 'planet_class', 'VARCHAR(60)'),
                  ('commander', 'deleted_time', 'DATETIME'),
                  ('commander', 'trial_until', 'DATETIME'),
                  ('commander', 'role_id', 'INTEGER REFERENCES role(id)'),
-                 ('deposit', 'terrain_id', 'INTEGER REFERENCES terrain(id)'))
+                 ('deposit', 'terrain_id', 'INTEGER REFERENCES terrain(id)'),
+                 ('account', 'deposits_seen', 'DATETIME'),
+                 ('account', 'login_before', 'DATETIME'),
+                 ('account', 'new_after_hours', 'INTEGER'))
 
 # 1.5.0 (#12, #13): (table, column) moved to role / terrain / system.address.
 # upgrade() copies and drops them.

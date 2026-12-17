@@ -1,3 +1,28 @@
+## 2.0.77
+
+- **"new" beside a find.** The Deposits page marks what arrived since you last looked - a small
+  picture beside the material, and the count behind the page's name in the side bar
+  (`My deposits (3)`). The user's rule: *since my last visit, unless the last login was less than
+  18 hours ago* - then the login before counts, so a spotter who logs in every evening still
+  sees what came in. Own finds and the ones shared with the account, nothing else.
+  - **Filter "Only new"** in the search form: the list, narrowed to what is new, with a link
+    back to everything.
+  - **Per account, adjustable on the profile** ("A login counts as a visit when it is older
+    than"): 18 hours (default), 12, 24, 48, or no wait at all.
+  - **`/new.gif`** is served beside the module, so the picture can be replaced without touching
+    the code; `img.new` in the stylesheet keeps it in line.
+  - **db 2.0.13**: `account.deposits_seen`, `account.login_before`, `account.new_after_hours`.
+    The login now records when it happened (`last_login` was never written before) and the login
+    before it.
+  - **First start:** an account that never had the page open has no starting point - nothing is
+    new, instead of everything.
+  - **The main login is left out** (no count, no marking): it sees every find of the server, and
+    a number for it would mean nothing.
+- **Tests 48-54** in `e2e/sharing_e2e.py`: a find after the last visit carries the picture, the
+  side bar counts it, a second look clears it, a login three hours ago does not hide it, a login
+  older than the threshold lets the visit decide, the filter narrows the list and is empty
+  afterwards.
+
 ## 2.0.76
 
 - **Ein Wartungsmodus lässt sich nicht mehr einsperren.** Solange er an ist, antwortet der

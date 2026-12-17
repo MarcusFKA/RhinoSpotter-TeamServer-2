@@ -542,7 +542,15 @@ beside it, and a marker file `maintenance.on` that switches it on.
    matters because the admin UI sits behind the same web server: without this page, switching the
    mode on would hide the page that switches it off.
 
-7. **By hand, without the app:** create `maintenance.on` (`type NUL > maintenance.on` on Windows,
+7. **"new" on the Deposits page (2.0.77).** A find carries the picture `/new.gif` when it
+   arrived after the account last had the page open (`account.deposits_seen`). A login counts as
+   a visit only when it is older than the account's threshold (default 18 hours, set on the
+   profile); a login a few hours ago means the login before it decides - otherwise nothing would
+   ever look new to someone who logs in daily. The moment is read before the visit is marked, so
+   the page and the count in the side bar agree. The main login is left out. The picture sits
+   beside `deposits_admin.py` as `new.gif` and can be replaced without a code change.
+
+8. **By hand, without the app:** create `maintenance.on` (`type NUL > maintenance.on` on Windows,
    `touch maintenance.on` on Linux), edit the json, and delete the marker when you are done. Set
    `"away": true` too if the team server itself should step aside; the marker alone only shows the
    page.

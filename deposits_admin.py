@@ -184,6 +184,10 @@ th { font-size: 12px; letter-spacing: .1em; text-transform: uppercase; color: va
   letter-spacing: .06em; background: var(--okbg); color: var(--ok); }
 .badge.off { background: var(--warnbg); color: var(--accent); }
 .badge.trial { background: #1d3340; color: #7fc8e0; }
+/* "new" beside a find (2.0.77): a small picture, so it reads at a glance and can be replaced
+   without touching the code; it sits in the material cell, vertically centred. */
+img.new { vertical-align: middle; margin-left: 4px; border: 0; image-rendering: pixelated; }
+tr.new td { background: #16241c; }
 .acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .acts form { margin: 0; }
 button { font: 500 13px "Segoe UI", system-ui, sans-serif; min-height: 36px; padding: 0 12px;
   cursor: pointer; background: var(--bg); color: var(--soft); border: 1px solid var(--edge); }
@@ -515,13 +519,14 @@ async def guard(request, call_next):
         who = deposits_login.logged_in(request)
         _admin.set(who)
         request.state.account_id = deposits_orm.ACCOUNT_SYSTEM[0]
+        _ACCOUNT_ID.set(request.state.account_id)
         request.state.admin = who == ''
         _CSRF.set(deposits_login.csrf_of(request))
 
         return await call_next(request)
 
     is_open = (path in ('/', '/login', '/login/code', '/join', '/favicon.svg', '/favicon.ico',
-                        '/discord/login', '/discord/callback', '/discord/start',
+                        '/new.gif', '/discord/login', '/discord/callback', '/discord/start',
                         '/clear-cookies')
                or path.startswith(links))
     who = None
@@ -535,6 +540,7 @@ async def guard(request, call_next):
         account = deposits_login.account_of(request) if who else None
         request.state.account_id = (account.id if account is not None
                                     else deposits_orm.ACCOUNT_SYSTEM[0])
+        _ACCOUNT_ID.set(request.state.account_id)
         request.state.admin = who == ''
         _CSRF.set(deposits_login.csrf_of(request))
     else:
@@ -683,7 +689,7 @@ def _nav(admin=True):
     login sees everything, a commander with role admin the admin pages, a plain commander only
     its own pages (`NAV_COMMANDER`)."""
     if not admin:
-        return NAV_COMMANDER
+        return _marked_off(NAV_COMMANDER)
 
     # The control room's link stays in the side bar even where its page is not for this login
     # (2.0.68): _page points it at "/", and the start page sends the visitor on to where it
@@ -694,10 +700,35 @@ def _nav(admin=True):
     return _marked_off(links)
 
 
+def _new_count(since=None):
+    """How many finds are new for the login of this request (0 when it may not see the page or
+    the question cannot be answered) - the number behind "Deposits" in the side bar (2.0.77).
+    `since`: the moment find() read for the page it is drawing; without it, read now."""
+    try:
+        with deposits_orm.SessionFactory() as session:
+            account = session.get(deposits_orm.Account, _ACCOUNT_ID.get())
+            if account is None:
+                return 0
+            names = _my_names(session, _ACCOUNT_ID.get(), main=_is_main())
+
+            return deposits_sharing.new_count(session, account, names, since=since)
+    except Exception:
+        return 0
+
+
 def _marked_off(links):
     """The side bar with `(off)` behind Discord while its integration is switched off, so the way
-    back to the switch stays visible (2.0.66)."""
+    back to the switch stays visible (2.0.66), and the count of new finds behind "Deposits"
+    (2.0.77)."""
     import deposits_discord
+
+    # The moment comes from _NEW_SINCE while find() draws the page (set before it marks the
+    # visit as seen); on every other page it is read now. Without this, the page itself would
+    # already have cleared the count it is about to show (2.0.77).
+    count = _new_count(_NEW_SINCE.get()) if any(href == '/deposits' for href, _ in links) else 0
+    if count:
+        links = tuple((href, f'{label} ({count})' if href == '/deposits' else label)
+                      for href, label in links)
 
     try:
         with deposits_orm.SessionFactory() as session:
@@ -781,6 +812,15 @@ def _page(title, body, here='', admin=None, message='', status_code=200):
         f'<form class="out" method="post" action="/logout"><button>Log out</button></form></nav>'
         f'{who}</aside>'
         f'<main><h1>{_e(title)}</h1>{said}{body}</main></div>'), status_code)
+
+
+# --- "new" auf der Deposits-Seite (2.0.77): der Zeitpunkt, ab dem ein Fund neu ist, und ob diese
+# Anfrage die Liste mit dem Filter "Only new" zeigt. Wie _SORT: gesetzt, solange find() läuft.
+_NEW_SINCE = contextvars.ContextVar('deposits_new_since', default=None)
+# Das Konto dieser Anfrage - wie die Discord-UI es braucht (request.state.account_id ist im
+# Rendern der Leiste nicht mehr zur Hand).
+_ACCOUNT_ID = contextvars.ContextVar('deposits_account_id', default=deposits_orm.ACCOUNT_SYSTEM[0])
+_NEW_ONLY = contextvars.ContextVar('deposits_new_only', default=False)
 
 
 # --- Bausteine, die die Discord-UI mitbringt: hier auf das abgebildet, was diese Fassung hat.
@@ -1075,6 +1115,21 @@ def _logged_in(request, token):
 def favicon_svg():
     """The tab icon: the side bar's mark, public like the login page."""
     return fastapi.responses.Response(FAVICON, media_type='image/svg+xml',
+                                      headers={'Cache-Control': 'public, max-age=86400'})
+
+
+@app.get('/new.gif')
+def new_gif():
+    """The small "new" picture beside a find that arrived since the last visit (2.0.77), kept
+    as a file beside this module so it can be replaced without touching the code."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'new.gif')
+    try:
+        with open(path, 'rb') as handle:
+            data = handle.read()
+    except OSError:
+        return fastapi.responses.Response(status_code=404)
+
+    return fastapi.responses.Response(data, media_type='image/gif',
                                       headers={'Cache-Control': 'public, max-age=86400'})
 
 
@@ -3019,7 +3074,56 @@ def _new_finds_box(request, account):
             f'<button class="primary">Save</button></form>'
             f'<p class="dim">This holds for all names of this account. A find is private until '
             f'somebody shares it: the whole team, one of your groups, or single commanders. '
-            f'You can still add shares to a find one by one.</p></section>')
+            f'You can still add shares to a find one by one.</p>'
+            f'{_new_setting(account)}</section>')
+
+
+def _new_setting(account):
+    """The "new" setting on the profile (2.0.77): from when a find counts as new. The rule is
+    the user's: since the last visit - unless the last login is younger than this many hours,
+    then the login before it counts."""
+    hours = deposits_sharing.new_after_hours(account)
+    labels = {18: '18 hours', 12: '12 hours', 24: '24 hours', 48: '48 hours',
+              0: 'no wait (every login counts)'}
+    options = ''.join(
+        f'<option value="{value}"{" selected" if value == hours else ""}>{text}</option>'
+        for value, text in labels.items())
+
+    return (f'<form method="post" action="/me/new-hours" class="acts" style="margin-top:8px">'
+            f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
+            f'<label class="dim" for="new-hours">A login counts as a visit when it is older '
+            f'than</label>'
+            f'<select id="new-hours" name="hours" aria-label="Hours before a login counts as a '
+            f'visit">{options}</select><button>Save</button></form>'
+            f'<p class="dim">A find is marked "new" when it arrived after you last looked at the '
+            f'Deposits page. Log in more often than that, and the login before still counts - '
+            f'otherwise nothing would ever look new to you. Last visit: '
+            f'{_when(account.deposits_seen) or "never"}.</p>')
+
+
+@app.post('/me/new-hours')
+async def my_new_hours(request: fastapi.Request):
+    """How many hours a login has to be old before it counts as a visit for "new" (2.0.77)."""
+    account, commander = _mine(request)
+    if account is None:
+        return _back('/login')
+    if not deposits_login.csrf_ok(request, request.state.form.get('csrf', '')):
+        return _page('My profile', '<p class="bad">The form was too old. Try again.</p>', '/me')
+
+    try:
+        hours = int(request.state.form.get('hours', ''))
+    except ValueError:
+        return _back('/me?error=' + urllib.parse.quote('That is not a number of hours.'))
+    if hours < 0 or hours > 24 * 14:
+        return _back('/me?error=' + urllib.parse.quote('Pick a value between 0 and 336 hours.'))
+
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        row = session.get(deposits_orm.Account, account.id)
+        if row is not None:
+            row.new_after_hours = hours
+            session.commit()
+
+    return _back('/me')
 
 
 @app.post('/me/sharing-default')
@@ -3691,8 +3795,15 @@ def _deposit_row(d, back, place, mine=False, groups=(), others=()):
     tons = '' if d.deleted_time else deposits_util.describe_tons(
         d.rigs, amount, density)
 
-    return (f'<tr{" class=dim" if d.deleted_time else ""}>'
-            f'<td>{pick}</td><td>{_e(d.material.name)}</td>'
+    # "new" beside the material: the find arrived after the account last looked (2.0.77).
+    since = _NEW_SINCE.get()
+    fresh = (since is not None and not d.deleted_time and d.uploaded_time is not None
+             and d.uploaded_time > since)
+    tag = ('<img class="new" src="/new.gif" width="40" height="18" alt="new" '
+           'title="arrived since your last visit">' if fresh else '')
+
+    return (f'<tr{" class=dim" if d.deleted_time else ""}{" class=new" if fresh else ""}>'
+            f'<td>{pick}</td><td>{_e(d.material.name)} {tag}</td>'
             f'<td class="mono"><b class="{_medal(place)}">{_e(d.location)}</b></td>'
             f'<td class="mono">{_e(d.rigs) if d.depleted or d.deleted_time else _rigs(d.rigs)}</td>'
             f'<td>{_e(density)}</td><td>{_e(amount)}</td>'
@@ -4021,7 +4132,7 @@ async def maintenance_off(request: fastapi.Request):
 @app.get('/deposits')
 def find(request: fastapi.Request, q: str = '', commander: str = '', state: str = '',
          since: str = '', medal: str = '', sort: str = '', dir: str = '', note: str = '',
-         bad: str = ''):
+         bad: str = '', new: str = ''):
     state = state if state in ('active', 'depleted', 'deleted') else ''
     medal = medal if medal in MEDALS.values() else ''
     sort = sort if sort in SORT_KEYS else ''
@@ -4031,10 +4142,28 @@ def find(request: fastapi.Request, q: str = '', commander: str = '', state: str 
     except ValueError:
         since = None
 
+    only_new = new == '1'
+
     with deposits_orm.SessionFactory() as session:
         rows = session.scalars(_find_statement(q, commander, state, since, medal)).all()
         best = _best_rigs(session)
         hidden = deposits_util.blacklisted_systems(session)
+
+        # "new" for this login (2.0.77): its own finds and the ones shared with it - the rows
+        # this page shows anyway. The moment is read before the page is marked as seen.
+        account = session.get(deposits_orm.Account, request.state.account_id)
+        new_since = deposits_sharing.new_since(account) if account is not None else None
+        _NEW_SINCE.set(new_since)
+        _NEW_ONLY.set(only_new)
+        if only_new:
+            rows = [d for d in rows
+                    if not d.deleted_time and d.uploaded_time is not None
+                    and new_since is not None and d.uploaded_time > new_since]
+        # Not for the main login (account "--"): it sees every find of the server, and counting
+        # its own visits would put a number behind "Deposits" for it that has no meaning.
+        if account is not None and not _is_main():
+            deposits_sharing.seen_now(session, account)
+            session.commit()
 
         owner = None
         if commander:
@@ -4059,7 +4188,8 @@ def find(request: fastapi.Request, q: str = '', commander: str = '', state: str 
         back = '/deposits?' + urllib.parse.urlencode({'q': q, 'commander': commander,
                                                      'state': state, 'since': since or '',
                                                      'medal': medal,
-                                                     'sort': sort, 'dir': dir if sort else ''})
+                                                     'sort': sort, 'dir': dir if sort else '',
+                                                     'new': '1' if only_new else ''})
 
         systems = {}
         for d in rows:
@@ -4082,6 +4212,9 @@ def find(request: fastapi.Request, q: str = '', commander: str = '', state: str 
                         owner.name, 'Delete all')
 
     counts = f'{_plural(len(systems), "system")}, {_plural(len(rows), "deposit")}'
+    if only_new:
+        counts = (f'Only new since {_when(new_since) or "the start"}: {counts}. '
+                  f'<a href="/deposits">Show all</a>')
     # The main login sees every name and may change any share (it holds the admin rights); the
     # note only says where its own list of names comes from. Without it, an admin wonders why
     # the page shows other people's names.
@@ -4122,6 +4255,7 @@ def find(request: fastapi.Request, q: str = '', commander: str = '', state: str 
 <select name="medal" aria-label="Medal">{medals}</select>
 <label for="since" class="dim" title="Upload day; with Depleted or Deleted: that day">From</label>
 <input id="since" name="since" type="date" value="{since or ''}">
+<label class="dim" for="new"><input id="new" type="checkbox" name="new" value="1"{' checked' if only_new else ''}> Only new</label>
 <button class="primary">Find</button></form>
 <p class="dim">{counts}. Click a system, then a body, to open it; a search opens them all.
 A deleted deposit leaves the team download and a resend does not bring it back; teammates who have
