@@ -1,3 +1,12 @@
+## 2.0.71
+
+- **Kein 502-Fenster mehr beim Update.** `update.bat` setzte den Merker `maintenance.on` erst
+  *nachdem* der Dienst gestoppt war: in den Sekunden dazwischen bekam ein Besucher noch IIS' 502 zu
+  sehen statt der Wartungsseite. Jetzt steht der Merker **vor** dem Stoppen (2.0.71), und bricht das
+  Stoppen ab, wird nur der eigene Merker wieder entfernt – ein Merker, der schon vorher stand, bleibt
+  stehen. Geprüft mit gefälschtem Dienst: Merker steht beim Stoppen, beim Kopieren und beim Start,
+  danach ist er weg; im Abbruchfall (`SERVICE_STOP_PENDING`) ist er ebenfalls weg.
+
 ## 2.0.70
 
 - **Die Wartungsseite erscheint jetzt wirklich beim Update.** `update.bat` schrieb den Merker

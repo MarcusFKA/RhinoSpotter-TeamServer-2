@@ -23,7 +23,7 @@ import time
 import urllib.request
 import zipfile
 
-VERSION = '2.0.70'
+VERSION = '2.0.71'
 
 # Newest release tag of the server's last check (deposits_server._update_check).
 found = None
@@ -533,9 +533,13 @@ def main(argv):
         name, auto = found
         print(f'Server runs as the service "{name}"'
               f'{"" if auto else " (not started at boot)"}: stopping it.')
-        _maintenance_on()
+        # The marker goes on first (2.0.71): between the service being gone and the marker being
+        # written, a visitor would still get IIS's 502 instead of the maintenance page.
+        marker = _maintenance_on()
         ok, out = _service_stop(name)
         if not ok:
+            if marker:
+                _maintenance_off()  # the site was never away, so it must not claim otherwise
             print(f'Stopping the service failed: {out.strip()}\n'
                   f'Nothing changed. Try again in a moment, or stop it yourself: '
                   f'nssm stop {name}')
@@ -560,17 +564,19 @@ def main(argv):
         print(f'Service "{name}" started again; log in logs/.')
         return code
 
-    _maintenance_on()
+    marker = _maintenance_on()
     state = _stop()
 
     if state == 'still running':
-        _maintenance_off()
+        if marker:
+            _maintenance_off()
         print('The server did not stop within 10 s; nothing changed. '
               'Stop it yourself, then run the update again.')
         return 1
 
     if state == 'unsure':
-        _maintenance_off()
+        if marker:
+            _maintenance_off()
         print('server.pid names a running process that does not answer /health; nothing changed. '
               'Stop the server yourself, or delete server.pid if that process is not the server, '
               'then run the update again.')
