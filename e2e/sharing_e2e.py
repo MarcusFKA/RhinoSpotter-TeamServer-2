@@ -682,6 +682,32 @@ def main():
                   f'the bulk form shares every ticked deposit: '
                   f'{[shares_of(i) for i in ids]}')
             ada_ui.close()
+
+            # --- the cell stays one line, however many targets (2.0.73)
+            # It used to be a ticked box per group and per commander, so a row grew with every
+            # new member. Now one short line and a fold that holds the picker.
+            with sqlalchemy.orm.Session(sqlalchemy.create_engine(f'sqlite:///{server.db}')) as db:
+                deposit_1 = db.get(deposits_orm.Deposit, 1)
+                import deposits_sharing
+
+                deposits_sharing.set_shares(db, deposit_1, [('group', squad_id),
+                                                            ('commander', cy_id)])
+                db.commit()
+
+            ada_ui = me('CMDR Ada')
+            status, page = ada_ui.page('/deposits')
+            # The short line names the first target and counts the rest ("CMDR Cy +1"): the
+            # order comes from shares_of(), so the test counts the "+1" instead of a name.
+            check(44, status == 200 and ' +1</span>' in page,
+                  f'the sharing cell is one short line ({status}, '
+                  f'short lines {page.count(" +1</span>")})')
+            check(45, 'Share with these' not in page and 'name="target" value=' not in page,
+                  'the old box per group and commander is gone')
+            check(46, f'value="group:{squad_id}">Group: Squadron (shared)<' in page,
+                  'the picker marks what is already shared')
+            check(47, f'name="untake" value="group:{squad_id}"' in page,
+                  'each shared target has its own Take back in the fold')
+            ada_ui.close()
         finally:
             ui.close()
     finally:

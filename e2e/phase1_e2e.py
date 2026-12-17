@@ -175,6 +175,27 @@ def main():
     check(13.1, status == 403 and status2 == 403 and 'Blacklist' not in own_pages,
           f'a commander cannot open or change the blacklist ({status}, {status2})')
 
+    # --- 13c) the Deposits page is the main login's too (2.0.73): it owns every name on the
+    # server, so it gets the link in its own side bar and the page opens for it
+    status, home = call(admin_op, '/home')
+    check(13.2, status == 200 and 'href="/deposits"' in home and '>Deposits<' in home,
+          f'the main login has Deposits in its side bar ({status})')
+    status, finds = call(admin_op, '/deposits')
+    check(13.3, status == 200 and 'main admin' in finds,
+          f'and the page opens for it ({status})')
+
+    # --- 13d) Log out sits under the last link, not at the end of the page (2.0.73)
+    check(13.4, '</nav>' in home and home.index('Log out') < home.index('</nav>'),
+          'Log out is inside the side bar\'s navigation, below the last link')
+
+    # --- 13e) the maintenance page by hand (2.0.73): the main login switches it on, and it stays
+    # on until it switches it off - an update of the server must not end it
+    status, page = call(admin_op, '/maintenance')
+    check(13.5, status == 200 and 'Maintenance mode is off' in page,
+          f'the maintenance page opens for the main login ({status})')
+    status, _ = call(commander, '/maintenance')
+    check(13.6, status == 403, f'a commander cannot open it ({status})')
+
     # --- 14/15) the profile makes itself a new access key
     check(14, 'action="/me/key"' in profile, 'the profile offers a new access key')
     status, page = call(commander, '/me/key', {'csrf': token(profile), 'commander': 'CMDR Neu'})

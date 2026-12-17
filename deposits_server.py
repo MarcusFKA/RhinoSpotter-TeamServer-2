@@ -743,6 +743,20 @@ def health():
     return {"status": "ok"}
 
 
+@app.middleware('http')
+async def step_aside(request, call_next):
+    """While the maintenance page is on by hand, the team server answers nothing but /health
+    (2.0.73). The page says the server is away, and an operating system update can stop and
+    start the service without the health check arguing with it. Set by the main login under
+    Maintenance; an update of the server itself does not set it."""
+    if request.url.path != '/health' and deposits_update.site_wants():
+        return fastapi.Response(
+            'The team server is being maintained. This page is not available right now.',
+            status_code=503, media_type='text/plain', headers={'Cache-Control': 'no-store'})
+
+    return await call_next(request)
+
+
 def _check_request(data):
     """The request's (access_key, deposits, after, with_deleted); the key without whitespace
     around it (pasted along). Raises HTTPException 401, 400 or 413."""

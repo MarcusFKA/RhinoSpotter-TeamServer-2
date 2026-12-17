@@ -12,6 +12,7 @@ https://github.com/MarcusFKA/RhinoSpotter-TeamServer-2; its /releases/latest red
 /releases/tag/<tag>. No release there yet: `check` says so and exits 0, `apply` changes nothing.
 """
 import io
+import json
 import os
 import re
 import shutil
@@ -23,7 +24,7 @@ import time
 import urllib.request
 import zipfile
 
-VERSION = '2.0.72'
+VERSION = '2.0.73'
 
 # Newest release tag of the server's last check (deposits_server._update_check).
 found = None
@@ -75,16 +76,17 @@ SITE_FILE = 'maintenance.json'
 SITE_FILES = ('maintenance.html', SITE_FILE)
 
 
-def _site_marker():
-    """The marker file of the maintenance page. MAINTENANCE_MARKER in the environment wins:
-    a folder, or the file itself. Without it, the folder of the website's copy of the two page
+def _site_folder():
+    """The folder of the maintenance page - the one that holds `maintenance.html` and
+    `maintenance.json` (2.0.73). MAINTENANCE_MARKER in the environment or .env wins: a folder,
+    or the marker file itself. Without it, the folder of the website's copy of the two page
     files - the one that is not the repo's own copy, since the repo is not served under IIS.
-    Falls back to the repo's own marker (a site served straight from the repo)."""
+    Falls back to the repo's own folder (a site served straight from the repo)."""
     given = _marker_from_config() or MAINTENANCE_MARKER
-    if os.path.isdir(given) or not given.lower().endswith('.on'):
-        return os.path.join(given, 'maintenance.on')
+    if given and not os.path.isdir(given) and given.lower().endswith('.on'):
+        return os.path.dirname(given) or HERE
 
-    if given != os.path.join(HERE, 'maintenance.on'):
+    if given:
         return given
 
     candidates = [folder for folder in (HERE, os.path.join(HERE, 'web'),
@@ -95,7 +97,105 @@ def _site_marker():
         print('Note: more than one copy of the maintenance page is beside the repo '
               f'({", ".join(candidates)}); set MAINTENANCE_MARKER to the website\'s folder.')
 
-    return os.path.join(candidates[0] if candidates else HERE, 'maintenance.on')
+    return candidates[0] if candidates else HERE
+
+
+def _site_marker():
+    """The marker file of the maintenance page: `maintenance.on` in the website's folder."""
+    return os.path.join(_site_folder(), 'maintenance.on')
+
+
+def _site_json():
+    """The file the page reads its text from: `maintenance.json` beside it."""
+    return os.path.join(_site_folder(), SITE_FILE)
+
+
+def site_file(name):
+    """A file of the maintenance page (`maintenance.html`, `maintenance.json`, `maintenance.on`)
+    as (bytes, 'text/html'|'application/json'|'text/plain'), or None. The admin UI serves the
+    page itself while the web server sends visitors there (2.0.73): the main login has to see
+    the page it switched on, and only /health stays free - exactly as the web server does it."""
+    if name not in SITE_FILES + ('maintenance.on',):
+        return None
+
+    path = os.path.join(_site_folder(), name)
+    try:
+        with open(path, 'rb') as file:
+            data = file.read()
+    except OSError:
+        return None
+
+    kind = ('text/html' if name.endswith('.html') else 'application/json'
+            if name.endswith('.json') else 'text/plain')
+
+    return data, kind
+
+
+def site_details():
+    """`maintenance.json` as a dict (what the page shows), or {} when it is missing or broken."""
+    try:
+        with open(_site_json(), encoding='utf-8') as file:
+            data = json.load(file)
+    except (OSError, ValueError):
+        return {}
+
+    return data if isinstance(data, dict) else {}
+
+
+def site_wants():
+    """Whether the page asks for the team server to be away: `"away": true` in
+    maintenance.json. The main login sets it by hand when it does work on the machine - an
+    operating system update - and the team server steps aside so the update can run (2.0.73).
+    It is not `maintenance.on`: that marker only says "show the page", and an update of the
+    server itself sets it for a few seconds."""
+    return site_details().get('away') is True
+
+
+def _write_site_details(changes):
+    """Write `maintenance.json` with `changes` merged into what is there; the other keys stay."""
+    data = site_details()
+    data.update(changes)
+    path = _site_json()
+    try:
+        with open(path, 'w', encoding='utf-8') as file:
+            json.dump(data, file, ensure_ascii=False, indent=2)
+            file.write('\n')
+    except OSError as exc:
+        return f"the page's text cannot be written ({exc.strerror})"
+
+    return ''
+
+
+def site_on(reason, started, until='', by=''):
+    """Switch the maintenance page on by hand: the marker, and the text the page shows.
+    Returns '' or what went wrong."""
+    problem = _write_site_details({'reason': reason, 'started': started, 'until': until,
+                                   'by': by, 'away': True})
+    if problem:
+        return problem
+
+    marker = _site_marker()
+    try:
+        with open(marker, 'w', encoding='utf-8') as file:
+            file.write(f'manual at {time.strftime("%Y-%m-%d %H:%M:%S")} by {by or "the main login"}\n')
+    except OSError as exc:
+        return f'the marker cannot be written ({exc.strerror})'
+
+    return ''
+
+
+def site_off():
+    """Switch the page off again: marker away, and the page's text back to "not away".
+    Returns '' or what went wrong."""
+    marker = _site_marker()
+    try:
+        os.remove(marker)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        return f'the marker stays ({exc.strerror}); delete {marker} by hand'
+
+    return _write_site_details({'away': False, 'until': '', 'by': ''})
 
 
 def _numbers(tag):

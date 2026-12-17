@@ -99,7 +99,9 @@
     }
     // No cache option: some web servers refuse a fetch with one, and the file is small. A page
     // that was redirected to (IIS' rule) has no other way to see the file (2.0.67).
-    fetch('maintenance.json')
+    // `nocache`: the file changes when the main login switches maintenance on or off, so the
+    // browser must not answer from its own copy (2.0.73).
+    fetch('maintenance.json?nocache=' + Date.now())
       .then(function (answer) { return answer.ok ? answer.json() : null; })
       .then(start)
       .catch(function () { document.getElementById('nothing').hidden = false; });

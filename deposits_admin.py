@@ -131,9 +131,13 @@ body { margin: 0; background: var(--bg); color: var(--text);
   font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
 a { color: var(--accent); } a:hover { color: #ffc777; }
 .shell { display: flex; flex-wrap: wrap; min-height: 100vh; }
-.side { flex: 1 1 200px; max-width: 100%; background: var(--side);
+.side { flex: 0 0 200px; max-width: 100%; background: var(--side);
   border-right: 1px solid var(--line); padding: 24px 16px;
-  display: flex; flex-direction: column; gap: 24px; }
+  display: flex; flex-direction: column; gap: 24px;
+  /* The side bar keeps its own strip and scrolls on its own: "Log out" and the links are
+     reachable on a long page without scrolling to its end (2.0.73). No sticky here - the strip
+     is as tall as the page, its background has to reach the bottom. */
+  max-height: 100vh; overflow-y: auto; }
 .brand { display: flex; align-items: center; gap: 10px; } .brand b { letter-spacing: .08em; }
 .brand span { display: block; font: 11px var(--mono); color: var(--dim); }
 nav { display: flex; flex-direction: column; gap: 4px; }
@@ -235,10 +239,19 @@ b.gold { color: #f5c542; } b.silver { color: #c4ccd6; } b.bronze { color: #cd7f3
 .body[open] summary::before { content: "\\25BE"; color: var(--accent); }
 .body summary > b { flex: 0 0 200px; overflow-wrap: anywhere; }
 .body .scroll { padding-left: 20px; }
-/* Sharing with several at once: a ticked box per group and commander (2.0.66). */
-.ticks { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; margin-top: 4px; }
-.ticks label.tick { display: flex; gap: 4px; align-items: center; white-space: nowrap; }
-.ticks button { margin-left: 4px; }
+/* Sharing in the table (2.0.73): one short line, the choice in a fold - so the row keeps its
+   height however many groups and commanders the server has. */
+td .shares { display: block; }
+.share summary { cursor: pointer; color: var(--accent); font-size: 12px; list-style: none; }
+.share summary::-webkit-details-marker { display: none; }
+.share summary::before { content: "\\25B8 "; font-family: var(--mono); }
+.share[open] summary::before { content: "\\25BE "; }
+.share-box { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; padding: 8px 10px;
+  border: 1px solid var(--edge); background: var(--bg); }
+.share-box form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.share-box select { min-height: 30px; padding: 0 6px; max-width: 100%; }
+.share-box .inline { display: flex; }
+.share-box button { min-height: 28px; }
 /* Sortable column heads (server side, ?sort=...&dir=...). */
 .spots th a { color: inherit; text-decoration: none; }
 .spots th a:hover { color: var(--accent); }
@@ -280,7 +293,15 @@ p { margin: 0; }
 .more summary { cursor: pointer; color: var(--accent); padding: 8px 0; }
 .more > * { margin-bottom: 12px; } .more input { width: 100%; }
 .login > p { margin-top: 12px; } .login form { display: flex; flex-direction: column; gap: 8px; }
-.side .out { margin-top: auto; }
+/* The maintenance page's details (2.0.73): what the page shows, one line per key. */
+.facts { display: grid; grid-template-columns: 110px 1fr; gap: 4px 12px; margin: 0; }
+.facts dt { color: var(--dim); } .facts dd { margin: 0; }
+/* Log out sits right below the last link, not at the end of the page (2.0.73). */
+.side .out { margin: 4px 0 0; padding: 0 12px; }
+.side .out button { width: 100%; justify-content: flex-start; min-height: 40px; padding: 0;
+  background: none; border: 0; color: var(--soft); font: inherit; text-align: left;
+  cursor: pointer; }
+.side .out button:hover { color: var(--accent); background: var(--panel); }
 .side .up { display: inline-flex; align-items: center; gap: 6px; min-height: 32px;
   color: var(--dim); text-decoration: none; font-size: 13px; }
 .side .up:hover { color: var(--accent); }
@@ -305,7 +326,8 @@ LOGO = ('<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#f0
         'aria-hidden="true"><path d="M12 2l8 5v10l-8 5-8-5V7z"/>'
         '<path d="M12 2v20M4 7l16 10M20 7L4 17"/></svg>')
 
-NAV = (('/home', 'Control room'), ('/commanders', 'Commanders'), ('/accounts', 'Accounts'),
+NAV = (('/home', 'Control room'), ('/maintenance', 'Maintenance'),
+       ('/commanders', 'Commanders'), ('/accounts', 'Accounts'),
        ('/groups', 'Groups'), ('/deposits', 'Deposits'), ('/requests', 'Requests'),
        ('/invitations', 'Invitations'), ('/home#backups', 'Backups'), ('/audit', 'Audit log'),
        ('/blacklist', 'Blacklist'), ('/discord', 'Discord'), ('/me', 'My profile'))
@@ -474,6 +496,12 @@ async def guard(request, call_next):
     # /login - and that is the page with the name and password fields.
     # "/" is open too (2.0.68): it is the start page, and the one address the maintenance rule
     # keeps free - it answers without a session and leads on by itself.
+    # The maintenance page itself (2.0.73): the web server sends visitors to /maintenance.html,
+    # and whoever is redirected there - with or without a session - has to see it. It is the
+    # page the main login switches on, so it answers without a login, like /health.
+    if path.startswith('/maintenance.'):
+        return await _maintenance_answer(path, request, call_next)
+
     is_open = (path in ('/', '/login', '/login/code', '/join', '/favicon.svg', '/favicon.ico',
                         '/discord/login', '/discord/callback', '/discord/start',
                         '/clear-cookies')
@@ -521,6 +549,24 @@ async def guard(request, call_next):
     response.headers.update(HEADERS)
     if request.url.scheme == 'https':
         response.headers['Strict-Transport-Security'] = 'max-age=31536000'
+
+    return response
+
+
+async def _maintenance_answer(path, request, call_next):
+    """The maintenance page, its text and its marker, served by the admin UI itself (2.0.73).
+    Only the three files of the page - nothing else is open without a session. A file that is
+    not there (a site without the page installed) is answered by the normal routes."""
+    found = deposits_update.site_file(path.rsplit('/', 1)[-1])
+    if found is not None:
+        data, kind = found
+        response = fastapi.Response(data, media_type=kind, headers={'Cache-Control': 'no-store'})
+        response.headers.update(HEADERS)
+
+        return response
+
+    response = await call_next(request)
+    response.headers.update(HEADERS)
 
     return response
 
@@ -580,11 +626,13 @@ def _html(title, inner, status=200):
 NEEDS_MAIN = 'main'          # only the main login (ADMIN_PASSWORD, account "--")
 NEEDS_ADMIN = 'admin'        # the main login or a commander with role admin
 NEEDS_COMMANDER = 'commander'  # any account with a live commander name
+NEEDS_SPOTTER = 'spotter'    # the main login or any account with a live commander name
 NEEDS_ANY = 'any'            # everyone with a session
 
 # href -> rule. NAV_NEEDS holds the admin side bar; NAV_COMMANDER is the commander's own.
-NAV_NEEDS = {'/home': NEEDS_MAIN, '/commanders': NEEDS_ADMIN, '/accounts': NEEDS_ADMIN,
-             '/groups': NEEDS_ADMIN, '/deposits': NEEDS_COMMANDER,
+NAV_NEEDS = {'/home': NEEDS_MAIN, '/maintenance': NEEDS_MAIN,
+             '/commanders': NEEDS_ADMIN, '/accounts': NEEDS_ADMIN,
+             '/groups': NEEDS_ADMIN, '/deposits': NEEDS_SPOTTER,
              '/requests': NEEDS_ADMIN, '/invitations': NEEDS_ADMIN, '/home#backups': NEEDS_MAIN,
              '/audit': NEEDS_ADMIN, '/blacklist': NEEDS_MAIN, '/discord': NEEDS_MAIN,
              '/me': NEEDS_ANY}
@@ -602,6 +650,11 @@ def _allowed(need):
         return who == ''
     if need == NEEDS_ADMIN:
         return _may_admin()
+
+    # NEEDS_SPOTTER: the Deposits page. The main login owns every name on the server, so it may
+    # open the page like a commander does - it just has no commander name of its own (2.0.73).
+    if need == NEEDS_SPOTTER:
+        return who == '' or deposits_login.commander_of_by_name(who) is not None
 
     # NEEDS_COMMANDER: the session has a live commander name (the main login has none).
     return who != '' and deposits_login.commander_of_by_name(who) is not None
@@ -703,8 +756,9 @@ def _page(title, body, here='', admin=None, message='', status_code=200):
         f'<div><b>RHINOSPOTTER</b>'
         f'<span>team server {_e(deposits_update.VERSION)}</span></div></div>'
         f'{_up_line(admin, here)}{_back_to_profile(here) if not admin else ""}'
-        f'<nav aria-label="Sections">{links}</nav>{who}'
-        f'<form class="out" method="post" action="/logout"><button>Log out</button></form></aside>'
+        f'<nav aria-label="Sections">{links}'
+        f'<form class="out" method="post" action="/logout"><button>Log out</button></form></nav>'
+        f'{who}</aside>'
         f'<main><h1>{_e(title)}</h1>{said}{body}</main></div>'), status_code)
 
 
@@ -3358,73 +3412,90 @@ def _others(session, names):
             if c.id not in mine]
 
 
-def _share_boxes(deposit_id, back, targets, groups, others):
-    """Ticked boxes for every target a find may be given to, so several can be picked at once
-    (2.0.66): the spotter's groups and the other commanders. A target that is already shared
-    comes with its own button to take it back."""
+def _share_short(targets):
+    """What a deposit is shared with, short enough for one line: "Team", "Private",
+    "Group: Miners +2", "CMDR Foo +1". The row must not grow with the number of groups and
+    commanders (2.0.73) - the full list is in the fold that changes it."""
+    if not targets:
+        return 'Private'
+
+    if any(scope == 'team' for scope, _, _ in targets):
+        return 'Team'
+
+    names = []
+    for scope, _, name in targets:
+        if scope == 'group':
+            names.append(f'Group: {name or "?"}')
+        elif scope == 'commander':
+            names.append(name or '?')
+
+    if not names:
+        return 'Private'
+    if len(names) == 1:
+        return names[0]
+
+    return f'{names[0]} +{len(names) - 1}'
+
+
+def _share_targets_list(targets, groups, others):
+    """(value, label) for the one picker: private, team, then a group and a commander each.
+    A target that is already shared is marked, so the picker tells what is on."""
     there = {(scope, scope_id) for scope, scope_id, _ in targets}
-    lines = []
-
+    out = [('private', 'Private'), ('team', 'Team')]
     for group, _ in groups:
-        taken = ('group', group.id) in there
-        lines.append(
-            f'<label class="tick"><input type="checkbox" name="target" value="group:{group.id}"'
-            f'{" checked" if taken else ""}> Group: {_e(group.name)}</label>')
+        mark = ' (shared)' if ('group', group.id) in there else ''
+        out.append((f'group:{group.id}', f'Group: {group.name}{mark}'))
     for commander in others:
-        taken = ('commander', commander.id) in there
-        lines.append(
-            f'<label class="tick"><input type="checkbox" name="target" '
-            f'value="commander:{commander.id}"{" checked" if taken else ""}> '
-            f'CMDR {_e(commander.name)}</label>')
+        mark = ' (shared)' if ('commander', commander.id) in there else ''
+        out.append((f'commander:{commander.id}', f'CMDR {commander.name}{mark}'))
 
-    if not lines:
-        return ''
+    return out
 
-    box = (f'<form method="post" action="/deposits/{deposit_id}/sharing" class="ticks">'
-           f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
-           f'<input type="hidden" name="back" value="{_e(back)}">'
-           f'{"".join(lines)}'
-           f'<button>Share with these</button></form>')
 
-    # What is already shared, with a way to take it back one by one. It sits in its own block,
-    # not inside the form above (a form cannot hold another one).
+def _share_form(deposit_id, back, targets, groups, others):
+    """The Sharing cell: one short line saying what the find is shared with, and a fold that
+    changes it. Inside the fold: the picker (Private, Team, a group, a commander) with Set, and
+    every target already shared with its own "Take back".
+
+    Team covers everything, so it replaces every other share; a group or a commander adds to what
+    is there; Private takes everything back. The server decides that (share_one), the cell only
+    shows the choice."""
+    team = any(scope == 'team' for scope, _, _ in targets)
+    current = _share_short(targets)
+
+    csrf = f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
+    where = f'<input type="hidden" name="back" value="{_e(back)}">'
+
+    # What is already shared, with a way to take it back one by one - each its own form, since a
+    # form cannot hold another one.
     taken = ''.join(
         f'<form method="post" action="/deposits/{deposit_id}/sharing" class="inline">'
-        f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
-        f'<input type="hidden" name="back" value="{_e(back)}">'
-        f'<input type="hidden" name="untake" value="{_e(scope)}:{_e(scope_id)}">'
+        f'{csrf}{where}<input type="hidden" name="untake" value="{_e(scope)}:{_e(scope_id)}">'
         f'<span>{_e("Group: " if scope == "group" else "CMDR ")}{_e(name or "?")}</span>'
         f'<button class="ghost">Take back</button></form>'
         for scope, scope_id, name in targets if scope in ('group', 'commander'))
 
-    return f'{taken}{box}'
+    # The one picker. With Team on, the only way back is Private, so the picker would be a
+    # single choice and the cell says it in the fold instead.
+    picker = ''
+    if not team:
+        options = ''.join(f'<option value="{_e(value)}">{_e(label)}</option>'
+                          for value, label in _share_targets_list(targets, groups, others))
+        picker = (f'<form method="post" action="/deposits/{deposit_id}/sharing" class="acts">'
+                  f'{csrf}{where}<select name="target" aria-label="Share with">{options}</select>'
+                  f'<button>Set</button></form>')
 
-
-def _share_form(deposit_id, back, targets, groups, others):
-    """The Sharing cell: what the deposit is shared with, and the forms to change it. Team covers
-    everything, so it offers only Private; otherwise Private, Team, and ticked boxes for each of
-    the spotter's groups and each commander - several at once."""
-    team = any(scope == 'team' for scope, _, _ in targets)
-    current = _share_text(targets)
-
+    back_out = ''
     if team:
-        return (f'<span class="badge">Team</span>'
-                f'<form method="post" action="/deposits/{deposit_id}/sharing" class="inline">'
-                f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
-                f'<input type="hidden" name="back" value="{_e(back)}">'
-                f'<input type="hidden" name="scope" value="private">'
-                f'<button>Private</button></form>')
+        back_out = (f'<form method="post" action="/deposits/{deposit_id}/sharing" class="inline">'
+                    f'{csrf}{where}<input type="hidden" name="scope" value="private">'
+                    f'<button>Make private</button></form>')
 
-    options = ['<option value="private">Private</option>',
-               '<option value="team">Team</option>']
+    inner = f'{taken}{picker}{back_out}' or '<p class="dim">Nothing to change.</p>'
 
-    return (f'<span>{_e(current)}</span>'
-            f'<form method="post" action="/deposits/{deposit_id}/sharing" class="inline">'
-            f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
-            f'<input type="hidden" name="back" value="{_e(back)}">'
-            f'<select name="target" aria-label="Share with">{"".join(options)}</select>'
-            f'<button>Set</button></form>'
-            f'{_share_boxes(deposit_id, back, targets, groups, others)}')
+    return (f'<span class="shares">{_e(current)}</span>'
+            f'<details class="share"><summary>Change</summary>'
+            f'<div class="share-box">{inner}</div></details>')
 
 
 def _form_get(form, name, default=''):
@@ -3791,6 +3862,109 @@ def _options(chosen, choices):
     """<option>s of (value, label), `chosen` selected."""
     return ''.join(f'<option value="{value}"{" selected" if value == chosen else ""}>'
                    f'{label}</option>' for value, label in choices)
+
+
+@app.get('/maintenance')
+def maintenance_page(request: fastapi.Request, note: str = '', bad: str = ''):
+    """The maintenance page by hand (2.0.73): the main login switches it on for work on the
+    machine - an operating system update - and the team server steps aside while it is on. The
+    web server shows the page to every visitor; the team server answers only /health, so the
+    update can stop and start it without fighting the health check."""
+    if not _is_main():
+        return _not_allowed(_admin.get(None))
+
+    on = deposits_update.site_wants()
+    details = deposits_update.site_details()
+    folder = deposits_update._site_folder()
+    marker = deposits_update._site_marker()
+    html_file = os.path.join(folder, 'maintenance.html')
+
+    # The page cannot work without the two files: the web server's rule rewrites to
+    # maintenance.html, and the page reads maintenance.json.
+    missing = [name for name in ('maintenance.html', 'maintenance.json')
+               if not os.path.isfile(os.path.join(folder, name))]
+    if missing:
+        ready = (f'<p class="bad">The page is not installed in {_e(folder)}: '
+                 f'{_e(", ".join(missing))} missing. Copy the two files from the repo into the '
+                 f'website\'s folder first.</p>')
+    else:
+        ready = (f'<p class="dim">Page and text are in <span class="mono">{_e(folder)}</span>'
+                 f'{"; marker set" if os.path.isfile(marker) else ""}.</p>')
+
+    if on:
+        state = (f'<p class="once">Maintenance mode is ON: visitors see the maintenance page, '
+                 f'the team server answers only /health.</p>'
+                 f'<dl class="facts"><dt>Reason</dt><dd>{_e(details.get("reason", ""))}</dd>'
+                 f'<dt>Started</dt><dd>{_e(details.get("started", ""))}</dd>'
+                 f'<dt>Back at</dt><dd>{_e(details.get("until", "") or "-")}</dd>'
+                 f'<dt>Done by</dt><dd>{_e(details.get("by", ""))}</dd></dl>')
+        form = (f'<form method="post" action="/maintenance/off" class="acts">'
+                f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
+                f'<button class="primary">Switch maintenance off</button></form>')
+    else:
+        state = '<p class="dim">Maintenance mode is off: the site answers normally.</p>'
+        form = (f'<form method="post" action="/maintenance/on">'
+                f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
+                f'<label for="reason" class="dim">Reason (shown on the page)</label>'
+                f'<input id="reason" name="reason" value="{_e(details.get("reason", ""))}" '
+                f'placeholder="The team server is being updated." required>'
+                f'<label for="until" class="dim">Back at (optional, the page counts down)</label>'
+                f'<input id="until" name="until" type="datetime-local">'
+                f'<button class="primary">Switch maintenance on</button></form>')
+
+    return _page('Maintenance', f"""
+<p class="dim">For work on this machine - an operating system update, a restart - switch the
+maintenance page on here. Visitors then see the page instead of an error, and the team server
+answers only <span class="mono">/health</span>, so an update can stop and start it. Updates of
+the team server itself set the same page for a few seconds; a mode you switch on here stays
+until you switch it off.</p>{_note_line(note, bad)}{ready}{state}{form}""",
+                 '/maintenance', admin=True)
+
+
+@app.post('/maintenance/on')
+async def maintenance_on(request: fastapi.Request):
+    """Switch the page on: the marker, and the text the page shows. Main login only."""
+    form = request.state.form
+    if not _is_main():
+        return _not_allowed(_admin.get(None))
+    if not deposits_login.csrf_ok(request, _form_get(form, 'csrf')):
+        raise fastapi.HTTPException(403)
+
+    reason = _form_get(form, 'reason').strip() or 'The team server is being updated.'
+    until = _form_get(form, 'until').strip()
+    started = datetime.datetime.now().astimezone().isoformat(timespec='minutes')
+    # The page reads ISO 8601; the browser sends "2026-12-17T22:00" (local time).
+    if until:
+        try:
+            until = datetime.datetime.fromisoformat(until).astimezone().isoformat(timespec='minutes')
+        except ValueError:
+            until = ''
+
+    problem = deposits_update.site_on(reason, started, until, _admin.get(None) or 'main login')
+    if problem:
+        return _back(_with_note('/maintenance', f'Not switched on: {problem}.', bad=True))
+
+    _log('switched the maintenance page on by hand')
+
+    return _back(_with_note('/maintenance', 'Maintenance mode is on.'))
+
+
+@app.post('/maintenance/off')
+async def maintenance_off(request: fastapi.Request):
+    """Switch the page off again: marker away, the page's text back to normal. Main login only."""
+    form = request.state.form
+    if not _is_main():
+        return _not_allowed(_admin.get(None))
+    if not deposits_login.csrf_ok(request, _form_get(form, 'csrf')):
+        raise fastapi.HTTPException(403)
+
+    problem = deposits_update.site_off()
+    if problem:
+        return _back(_with_note('/maintenance', f'Still on: {problem}.', bad=True))
+
+    _log('switched the maintenance page off again')
+
+    return _back(_with_note('/maintenance', 'Maintenance mode is off.'))
 
 
 @app.get('/deposits')

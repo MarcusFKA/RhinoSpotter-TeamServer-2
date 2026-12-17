@@ -1,3 +1,30 @@
+## 2.0.73
+
+- **„Log out" steht unter dem letzten Menüpunkt**, nicht mehr am Ende der Seite. Die Seitenleiste
+  ist ein eigener Streifen und scrollt für sich: bei einer langen Seite sind Menü und Abmelden
+  erreichbar, ohne bis ans Ende zu scrollen.
+- **Deposits im Menü des Haupt-Logins.** Die Seite hing an der Regel „Commander-Name", und den hat
+  der Haupt-Login nicht – obwohl die Seite für ihn längst funktionierte (alle Funde, Freigabe
+  änderbar). Neue Regel `NEEDS_SPOTTER`: Haupt-Login **oder** Commander.
+- **Die Freigabe-Zelle bleibt eine Zeile.** Statt eines Kästchens je Gruppe und Commander zeigt sie
+  „Group: GPLS Archer Crew +2" und darunter einen Aufklapper „Change": ein Auswahlfeld
+  (Private / Team / Gruppe / CMDR, bereits Geteiltes markiert), „Set", und je geteiltem Ziel ein
+  „Take back". Die Zeilenhöhe hängt damit nicht mehr an der Zahl der Mitglieder.
+- **Wartungsmodus von Hand (Menü „Maintenance", nur Haupt-Login).** Für Arbeiten am Betriebssystem:
+  Grund und optional „zurück um" eingeben, einschalten – der Besucher sieht die Wartungsseite
+  (Grund, Beginn, Countdown), und der Teamserver antwortet nur noch auf `/health` (alles andere
+  503). So kann das Update den Dienst stoppen und starten, ohne dass die Prüfung dagegenhält. Der
+  Modus bleibt an, bis er ausgeschaltet wird – auch ein Server-Update räumt ihn nicht weg
+  (`"away": true` in `maintenance.json`; der Merker `maintenance.on` sagt nur „Seite zeigen").
+  Die Seite selbst liefert die Admin-UI mit aus (`/maintenance.html`, `-json`, `.on` ohne Login).
+- **`maintenance.html` fragt ihre JSON frisch** (`?nocache=`), sonst zeigte der Browser nach dem
+  Einschalten die alte Fassung.
+- **Tests:** phase1 55/55 (Deposits im Menü des Haupt-Logins, Log out in der Navigation,
+  Wartungsseite offen/403), sharing 50/50 (kurze Zeile, Aufklapper, „(shared)", „Take back").
+- Discord-Login: die Autorisierungsseite bei jedem Login bleibt – das ist Discords Verhalten für
+  den Scope `guilds.members.read` (Rollen lesen), nicht unser Code. Entscheidung des Users
+  (2026-12-17): vorerst so lassen; später eventuell Rollen über den Bot lesen.
+
 ## 2.0.72
 
 - **Der Planetentyp kommt jetzt wirklich an.** `deposits_spansh.fill()` hat die Körper von Spansh

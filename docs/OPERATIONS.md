@@ -520,9 +520,25 @@ beside it, and a marker file `maintenance.on` that switches it on.
    (`Maintenance page is on (<path>)`), and the message that asks you to delete the marker names it
    too. `maintenance.on` is never overwritten by an update and never deleted by one that did not
    write it.
-5. **Planned maintenance without an update:** create `maintenance.on` by hand (`type NUL >
-   maintenance.on` on Windows, `touch maintenance.on` on Linux), edit the json, and delete the
-   marker when you are done. The marker is the only switch.
+5. **Planned maintenance without an update - the switch in the app (2.0.73).** The main login
+   has a page of its own under **Maintenance** in the side bar: a reason, optionally "back at",
+   and one button. Switching it on writes `maintenance.on` and `"away": true` into
+   `maintenance.json`; from then on the team server answers only `/health` (everything else 503),
+   so an operating system update can stop and start the service without the health check arguing
+   with it. Switching it off removes the marker and sets `"away": false`. The mode stays on until
+   it is switched off - an update of the team server does **not** end it (the update only removes
+   a marker it wrote itself). While it is on, the admin UI serves the page itself
+   (`/maintenance.html`, `/maintenance.json`, `/maintenance.on`, without a login), so the main
+   login still sees what visitors see.
+
+   `"away"` and the marker are two different things: the marker says "show the page" and is also
+   set for a few seconds during an update; `"away"` says "the server is meant to be away". Only
+   `"away"` makes the team server step aside.
+
+6. **By hand, without the app:** create `maintenance.on` (`type NUL > maintenance.on` on Windows,
+   `touch maintenance.on` on Linux), edit the json, and delete the marker when you are done. Set
+   `"away": true` too if the team server itself should step aside; the marker alone only shows the
+   page.
 
 **nginx and Caddy** can do the same with `if (-f maintenance.on) { return 302 /maintenance.html; }`
 (or `@maintenance` with `try_files`), `location = /health` excluded.
