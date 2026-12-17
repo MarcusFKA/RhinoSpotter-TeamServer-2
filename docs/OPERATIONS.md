@@ -459,7 +459,7 @@ beside it, and a marker file `maintenance.on` that switches it on.
    </rule>
 
    <rule name="Maintenance root" stopProcessing="true">
-     <match url="^$" />
+     <match url="^/?$" />
      <conditions>
        <add input="{DOCUMENT_ROOT}\maintenance.on" matchType="IsFile" />
      </conditions>
@@ -485,9 +485,10 @@ beside it, and a marker file `maintenance.on` that switches it on.
      json have to be readable.
    - **`{REQUEST_URI}` `negate="true"` for `/health`** - the health check has to stay honest while
      the server is away. IIS answers it with 502 then, which is what a monitor should see.
-   - **The second rule for `^$`** - the empty path of `/` does not match the pattern above, and a
-     `Rewrite` to the same address is not a second pass, so `/` needs its own rule (the regex ends
-     with `.*` for the same reason; `.+` failed on the empty path too).
+   - **The second rule for the start page** - the path of `/` does not match the pattern above,
+     and a `Rewrite` to the same address is not a second pass, so `/` needs its own rule. Its
+     pattern is `^/?$` (empty or a single slash): `^$` alone did not fire on the live site. For
+     the same reason the main pattern ends with `.*`, not `.+`.
 
 4. **`update.bat` / `update.sh` switch it on and off themselves** (2.0.66): `deposits_update.py`
    writes `maintenance.on` before it stops the server and removes it once `/health` answers again.
