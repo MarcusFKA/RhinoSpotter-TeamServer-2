@@ -586,7 +586,7 @@ NEEDS_ANY = 'any'            # everyone with a session
 NAV_NEEDS = {'/home': NEEDS_MAIN, '/commanders': NEEDS_ADMIN, '/accounts': NEEDS_ADMIN,
              '/groups': NEEDS_ADMIN, '/deposits': NEEDS_COMMANDER,
              '/requests': NEEDS_ADMIN, '/invitations': NEEDS_ADMIN, '/home#backups': NEEDS_MAIN,
-             '/audit': NEEDS_ADMIN, '/blacklist': NEEDS_ADMIN, '/discord': NEEDS_MAIN,
+             '/audit': NEEDS_ADMIN, '/blacklist': NEEDS_MAIN, '/discord': NEEDS_MAIN,
              '/me': NEEDS_ANY}
 
 
@@ -4158,11 +4158,19 @@ already downloaded one keeps it.</p><div class="panel">{table}</div>""", '/black
 
 @app.get('/blacklist')
 def blacklist():
+    # The blacklist hides finds from the whole team: only the main login may see and change it
+    # (2026-12-17, asked by the operator) - a commander with role admin does not.
+    if not _is_main():
+        return _not_allowed(_admin.get(None))
+
     return _blacklist_page()
 
 
 @app.post('/blacklist')
 async def blacklist_add(request: fastapi.Request):
+    if not _is_main():
+        return _not_allowed(_admin.get(None))
+
     name = request.state.form.get('name', '')
     address = request.state.form.get('address', '')
     name, address = name.strip(), address.strip()
@@ -4199,6 +4207,9 @@ async def blacklist_add(request: fastapi.Request):
 @app.post('/blacklist/{entry_id}/remove')
 def blacklist_remove(entry_id: int):
     """Off the list; deposits no other entry hides get a new rev each: the team downloads them."""
+    if not _is_main():
+        return _not_allowed(_admin.get(None))
+
     Deposit = deposits_orm.Deposit
 
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:

@@ -167,6 +167,14 @@ def main():
           and 'Control room' not in home,
           f'commander is kept off admin pages ({status}, {status2}); "/home" sends it on')
 
+    # --- 13b) the blacklist is the main login's own page (2026-12-17): a commander does not get
+    # it, neither the page nor a way in from the side bar, and a POST is refused too
+    status, _ = call(commander, '/blacklist')
+    status2, page = call(commander, '/blacklist', {'csrf': token(home), 'name': 'Test-System'})
+    status3, own_pages = call(commander, '/deposits')
+    check(13.1, status == 403 and status2 == 403 and 'Blacklist' not in own_pages,
+          f'a commander cannot open or change the blacklist ({status}, {status2})')
+
     # --- 14/15) the profile makes itself a new access key
     check(14, 'action="/me/key"' in profile, 'the profile offers a new access key')
     status, page = call(commander, '/me/key', {'csrf': token(profile), 'commander': 'CMDR Neu'})

@@ -1,3 +1,12 @@
+## 2.0.69
+
+- **Die Blacklist gehört dem Haupt-Login allein.** Sie hält Funde vor dem ganzen Team zurück, also
+  darf nur das Konto `--` (das Passwort aus `.env`) sie sehen und ändern: die Seite `/blacklist`
+  antwortet jedem anderen Konto mit „Not allowed" (403), das Hinzufügen und Entfernen ebenso, und
+  der Eintrag verschwindet aus der Seitenleiste. Ein Commander mit der Rolle `admin` kommt dort
+  nicht mehr hinein. Test: `e2e/phase1_e2e.py` 13.1 (Commander: Seite 403, POST 403, kein
+  Menüpunkt).
+
 ## 2.0.68
 
 - **Die Startseite (`/`) ist jetzt eine eigene Seite des Servers** – der saubere Weg für die
