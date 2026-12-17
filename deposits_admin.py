@@ -503,6 +503,23 @@ async def guard(request, call_next):
     if path.startswith('/maintenance.'):
         return await _maintenance_answer(path, request, call_next)
 
+    # The way out of a maintenance mode (2.0.76): while it is on, the team server answers only
+    # /health - and the admin UI is behind the same web server, so its own pages were gone too
+    # and the main login could not switch it off. The switch is open without a session and
+    # shows only what is needed to get out. The POSTs below ask for the main login themselves.
+    # After switching off the view sends a 303 back here ("Maintenance mode is off.") - that
+    # answer has to come through too, or the visitor sees the web server's page instead.
+    if path in ('/maintenance/off', '/maintenance/off/help'):
+        # The views ask _is_main() and the form token; without these two the request would look
+        # like one without a session and be refused.
+        who = deposits_login.logged_in(request)
+        _admin.set(who)
+        request.state.account_id = deposits_orm.ACCOUNT_SYSTEM[0]
+        request.state.admin = who == ''
+        _CSRF.set(deposits_login.csrf_of(request))
+
+        return await call_next(request)
+
     is_open = (path in ('/', '/login', '/login/code', '/join', '/favicon.svg', '/favicon.ico',
                         '/discord/login', '/discord/callback', '/discord/start',
                         '/clear-cookies')
@@ -3951,6 +3968,36 @@ async def maintenance_on(request: fastapi.Request):
     _log('switched the maintenance page on by hand')
 
     return _back(_with_note('/maintenance', 'Maintenance mode is on.'))
+
+
+@app.get('/maintenance/off')
+def maintenance_way_out(note: str = '', bad: str = ''):
+    """The way out while the maintenance mode is on (2.0.76): open without a session, because
+    a mode that hides every page would hide the switch too. Names the two files by hand, and
+    offers the switch to the main login."""
+    folder = deposits_update._site_folder()
+    marker = deposits_update._site_marker()
+    shown = _e(folder)
+    said = _note_line(note, bad)
+    if deposits_update.site_wants():
+        state = ('<p class="once">Maintenance mode is ON: visitors see the maintenance page, '
+                 'the team server answers only <span class="mono">/health</span>.</p>')
+        switch = (f'<form method="post" action="/maintenance/off">'
+                  f'<input type="hidden" name="csrf" value="{_e(_CSRF.get())}">'
+                  f'<button class="primary">Switch maintenance off</button></form>'
+                  f'<p class="dim">The switch needs the main login. Without it, two files in '
+                  f'<span class="mono">{shown}</span> do the same: delete '
+                  f'<span class="mono">{_e(os.path.basename(marker))}</span>, and set '
+                  f'<span class="mono">"away": false</span> in '
+                  f'<span class="mono">maintenance.json</span>.</p>')
+    else:
+        state = '<p class="dim">Maintenance mode is off: the site answers normally.</p>'
+        switch = '<p><a class="button" href="/maintenance">Maintenance page</a></p>'
+
+    return _html('Maintenance mode', (
+        f'<div class="shell"><main><h1>Maintenance mode</h1>{said}{state}{switch}'
+        f'<p class="dim"><a href="/login">Log in as the main admin</a> · <a href="/">Start page</a>'
+        f'</p></main></div>'))
 
 
 @app.post('/maintenance/off')

@@ -21,9 +21,13 @@ import http.cookiejar
 import json
 import os
 import re
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import deposits_update                     # noqa: E402  (the same copy the server uses)
 
 ADMIN = 'http://127.0.0.1:9181'
 UPLOAD = 'http://127.0.0.1:9180'
@@ -203,8 +207,36 @@ def main():
     status, page = call(admin_op, '/maintenance')
     check(13.5, status == 200 and 'Maintenance mode is off' in page,
           f'the maintenance page opens for the main login ({status})')
+    csrf_main = token(page)
     status, _ = call(commander, '/maintenance')
     check(13.6, status == 403, f'a commander cannot open it ({status})')
+
+    # --- 13f) the way out of the mode (2.0.76): a mode that hides every page must not hide its
+    # own switch. Switched on here, the admin UI is the only place the switch can be - so its
+    # page has to answer without a session, and switching off has to work from that page.
+    _, stranger = client()
+    marker = deposits_update._site_marker()
+    old_marker = os.path.exists(marker)
+    try:
+        status, page = call(admin_op, '/maintenance/on',
+                            {'csrf': csrf_main, 'reason': 'e2e: maintenance by hand'})
+        check(13.9, deposits_update.site_wants(),
+              f'switching it on sets the marker and "away" ({status})')
+        status, way_out = call(stranger, '/maintenance/off')
+        check(13.10, status == 200 and 'Switch maintenance off' in way_out,
+              f'the way out answers without a session ({status})')
+        status, home = call(admin_op, '/maintenance')
+        check(13.11, status == 200 and 'Maintenance mode is ON' in home,
+              f'the main login still reaches its page while the mode is on ({status})')
+        status, after = call(admin_op, '/maintenance/off', {'csrf': csrf_main})
+        check(13.12, not deposits_update.site_wants(),
+              f'the main login switches it off again ({status}, wants={deposits_update.site_wants()})')
+        status, way_out = call(stranger, '/maintenance/off')
+        check(13.13, status == 200 and 'Maintenance mode is off' in way_out,
+              f'and afterwards the way out says the site answers normally ({status})')
+    finally:
+        if not old_marker and os.path.exists(marker):
+            os.remove(marker)
 
     # --- 14/15) the profile makes itself a new access key
     check(14, 'action="/me/key"' in profile, 'the profile offers a new access key')

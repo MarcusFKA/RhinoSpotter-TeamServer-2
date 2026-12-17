@@ -450,10 +450,11 @@ beside it, and a marker file `maintenance.on` that switches it on.
 
    ```xml
    <rule name="Maintenance" stopProcessing="true">
-     <match url="^(?!maintenance\.(html|json|on)$|favicon\.(ico|svg)$).*" ignoreCase="false" />
+     <match url="^(?!maintenance\.(html|json|on)$|favicon\.(ico|svg)$|maintenance/off$).*" ignoreCase="false" />
      <conditions>
        <add input="{DOCUMENT_ROOT}\maintenance.on" matchType="IsFile" />
        <add input="{REQUEST_URI}" pattern="^/health/?$" negate="true" />
+       <add input="{REQUEST_URI}" pattern="^/maintenance/off$" negate="true" />
      </conditions>
      <action type="Rewrite" url="/maintenance.html" appendQueryString="false" />
      <serverVariables>
@@ -535,7 +536,13 @@ beside it, and a marker file `maintenance.on` that switches it on.
    set for a few seconds during an update; `"away"` says "the server is meant to be away". Only
    `"away"` makes the team server step aside.
 
-6. **By hand, without the app:** create `maintenance.on` (`type NUL > maintenance.on` on Windows,
+6. **Never locked in (2.0.76).** While the mode is on, `/maintenance/off` stays open - in the
+   admin UI, in the team server and in the web server's rule. Without a session it says that the
+   mode is on and names both ways out: the switch (main login) and the two files by hand. That
+   matters because the admin UI sits behind the same web server: without this page, switching the
+   mode on would hide the page that switches it off.
+
+7. **By hand, without the app:** create `maintenance.on` (`type NUL > maintenance.on` on Windows,
    `touch maintenance.on` on Linux), edit the json, and delete the marker when you are done. Set
    `"away": true` too if the team server itself should step aside; the marker alone only shows the
    page.

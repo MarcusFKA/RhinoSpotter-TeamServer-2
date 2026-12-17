@@ -749,7 +749,11 @@ async def step_aside(request, call_next):
     (2.0.73). The page says the server is away, and an operating system update can stop and
     start the service without the health check arguing with it. Set by the main login under
     Maintenance; an update of the server itself does not set it."""
-    if request.url.path != '/health' and deposits_update.site_wants():
+    # /maintenance/off (and the page that explains it) stays open (2.0.76): while the server
+    # steps aside, the admin UI sits behind the same web server and would be gone as well -
+    # then nobody could switch the mode off again.
+    if (request.url.path not in ('/health', '/maintenance/off', '/maintenance/off/help')
+            and deposits_update.site_wants()):
         return fastapi.Response(
             'The team server is being maintained. This page is not available right now.',
             status_code=503, media_type='text/plain', headers={'Cache-Control': 'no-store'})

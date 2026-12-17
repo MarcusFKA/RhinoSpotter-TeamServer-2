@@ -35,7 +35,7 @@ env_file.write_text('ADMIN_PASSWORD=ein sehr langes Passwort\n'
                     'ADMIN_PORT=9181\n'
                     'ADMIN_HOST=127.0.0.1\n'
                     'REGISTRATION_MODE=invite\n'
-                    'PORT=9180\n', encoding='utf-8')
+                    'PORT=9180\nMAINTENANCE_MARKER=' + str(OUT) + '\n', encoding='utf-8')
 
 _db = own_db()
 for _suffix in ('', '-wal', '-shm'):

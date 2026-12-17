@@ -1,3 +1,24 @@
+## 2.0.76
+
+- **Ein Wartungsmodus lässt sich nicht mehr einsperren.** Solange er an ist, antwortet der
+  Teamserver nur noch auf `/health` - und die Admin-UI hängt hinter demselben Webserver, ihre
+  Seiten waren also ebenfalls weg. Wer den Modus einschaltete, kam nicht mehr an den Schalter:
+  genau die Falle, die der User beim Ausprobieren bemerkte („ich wollte ja nicht im
+  Endlos-Wartungsmode stecken bleiben").
+  - **`/maintenance/off` bleibt immer frei** - im Guard der Admin-UI und in `step_aside()` des
+    Servers. Ohne Sitzung zeigt die Seite, dass der Modus an ist, und nennt beide Wege: den
+    Schalter (nur für den Haupt-Login) und die zwei Dateien von Hand (`maintenance.on` löschen,
+    `"away": false` in `maintenance.json`).
+  - Die IIS-Regel `Maintenance` lässt `/maintenance/off` durch (`web.config`), sonst hätte der
+    Webserver auch diese Adresse auf die Wartungsseite umgeschrieben.
+  - Der Guard setzt für diesen Pfad Login und Formular-Token selbst; ohne das sah der POST wie
+    einer ohne Sitzung aus und wurde mit 403 abgewiesen.
+  - `site_off()` schreibt `"away": false` zurück - der Merker allein genügt nicht.
+- **Tests 13.9-13.13** in `e2e/phase1_e2e.py`: einschalten, die Ausgangsseite ohne Sitzung
+  abrufen, den Haupt-Login ausschalten lassen, danach wieder aus. Der Runner setzt dafür
+  `MAINTENANCE_MARKER` auf seinen eigenen Ordner - ein Testlauf kann den echten Website-Ordner
+  damit nicht mehr auf Wartung stellen.
+
 ## 2.0.75
 
 - **Der Control room gehört dem Haupt-Login allein.** Ein Commander mit Rolle `admin` bekommt
