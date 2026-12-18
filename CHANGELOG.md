@@ -1,3 +1,37 @@
+## 2.0.81
+
+- **One device per token: a second machine no longer ends the first one's.**
+  2.0.80 took the upstream rule over as it was - a key is never shown again, only replaced - and
+  that was a dead end for anyone who runs the plugin on more than one computer: the key of the
+  second machine could not be read anywhere. The real answer is not to show the key again but to
+  give every machine its own token:
+  - `deposits_util.issue_token()` no longer deletes the commander's other tokens. A commander
+    keeps **one token per device**, at most `TOKENS_PER_COMMANDER` (5); a new one makes the
+    oldest fall out.
+  - **A new access key ends no device.** The token belongs to the machine, not to the key
+    (`new_key()` drops only the key and an unused key link).
+  - A token not used for `DEVICE_IDLE_DAYS` (60) is not accepted any more: a plugin sends its
+    token with every upload, so silence means the machine is gone. A row from before 2.0.81 has
+    no times and is judged by its end alone.
+  - **The commander card lists the devices**: the name the admin gave it, when it was last
+    heard of and from which address, and whether it still works. Each row can be **renamed** and
+    **ended** - ending asks on its own page first, and both are in the audit log
+    (`device.name`, `device.drop`).
+  - The plugin sends no device name of its own, so a new token is `Device 1`, `Device 2`, ... -
+    the lowest number no live token uses. A known address keeps its name, so a machine that lost
+    its token is recognised in the list.
+  - **db 2.0.16**: `upload_token.label`, `created_time`, `seen_time`, `seen_ip`.
+  - The box after a new key says it: the same key goes into every machine's plugin, and a new
+    key ends none of them.
+
+- **`commander.gets_blacklisted` is now on the card** (upstream 2.2.0 brought the column, 2.0.80
+  the rule): a switch "blacklisted systems", off by default, with `commander.blacklist` in the
+  audit log. Until now the column could only be set in the database.
+
+- `e2e/requests_e2e.py` checks it: 3b (a second device's token leaves the first one's working),
+  30 (the card lists the devices) and 31 (rename, and ending asks first). `e2e/deposits_server_e2e.py`
+  check 17 follows the new rule (two rows for Bob, not one).
+
 ## 2.0.80
 
 - **A shared find is announced where it is shared.** Until now a webhook only heard of a find

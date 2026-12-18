@@ -196,6 +196,14 @@ img.new { vertical-align: middle; margin-left: 4px; border: 0; image-rendering: 
 .yield b { font-family: var(--mono); }
 tr.new td { background: #16241c; }
 .acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .acts form { margin: 0; }
+/* 2.0.81: the devices of a commander on its card */
+.devices { margin: 6px 0 10px; font-size: 12.5px; }
+.devices ul { list-style: none; margin: 0; padding: 0; }
+.devices li { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 3px 0;
+  border-top: 1px solid var(--line); }
+.devices li:first-child { border-top: 0; }
+.devices input { min-height: 30px; width: 120px; font-size: 12.5px; }
+.devices button { min-height: 30px; padding: 0 8px; font-size: 12px; }
 button { font: 500 13px "Segoe UI", system-ui, sans-serif; min-height: 36px; padding: 0 12px;
   cursor: pointer; background: var(--bg); color: var(--soft); border: 1px solid var(--edge); }
 button:hover { border-color: var(--soft); color: var(--text); }
@@ -922,9 +930,10 @@ def _login_state(login, now):
     return f'account {login.name} · {"password set" if login.password_hash else "no password yet"}'
 
 
-def _commander_card(c, spotted, now, login, link_end, here_only):
+def _commander_card(c, spotted, now, login, link_end, here_only, devices=()):
     """One commander card on the commanders page: badge, role, actions. `link_end`: end of a key
-    link nobody opened yet, or None. `here_only`: admin page open on this PC only (_hand_over)."""
+    link nobody opened yet, or None. `here_only`: admin page open on this PC only (_hand_over).
+    `devices`: the commander's upload tokens, one per plugin (2.0.81)."""
     on = c.active
     trial = deposits_util.on_trial(c, now)
 
@@ -979,12 +988,69 @@ def _commander_card(c, spotted, now, login, link_end, here_only):
                   f'{role if main else ""}'
                   + _confirm(f'/commanders/{c.id}/delete', 'Delete...', c.name, 'Delete'))
     deposits_link = f'/deposits?commander={urllib.parse.quote(c.name)}'
+    exempt = _blacklist_switch(c)
 
     return (f'<div class="card"><div class="head"><b>{_e(c.name)}</b>'
             f'<span class="badge{badge[1]}">{badge[0]}</span></div>'
             f'<div class="mono dim">{key}{_e(c.role.name)} · '
             f'<a href="{deposits_link}">{spotted.get(c.id, 0)} spotted</a></div>{waiting}{until}'
-            f'{state}<div class="acts">{allow}{link}{key_link}{change}</div></div>')
+            f'{state}{exempt}{_device_list(c, devices, now)}'
+            f'<div class="acts">{allow}{link}{key_link}{change}</div></div>')
+
+
+def _blacklist_switch(commander):
+    """The card's switch for `commander.gets_blacklisted` (2.0.80, upstream 2.2.0): a name that
+    is exempt still receives the spots of a blacklisted system. Off is the default."""
+    on = bool(commander.gets_blacklisted)
+
+    return (f'<form method="post" action="/commanders/{commander.id}/blacklist" class="inline">'
+            f'<input type="hidden" name="on" value="{0 if on else 1}">'
+            f'<label class="dim"><input type="checkbox" disabled{"" if not on else " checked"}> '
+            f'blacklisted systems</label> '
+            f'<button class="ghost">{"Turn off" if on else "Exempt"}</button></form>')
+
+
+def _device_list(commander, devices, now):
+    """The card's "Devices" line: one row per plugin that has a token, with the name the admin
+    gave it, when it was last heard of, and a way to rename or end it (2.0.81). A machine whose
+    plugin has no token yet is the hint underneath."""
+    if not devices:
+        return ('<div class="devices dim">No device yet: the plugin sends its access key once '
+                'and gets a token of its own.</div>')
+
+    rows = ''
+    for token in devices:
+        works = deposits_util.device_works(token, now)
+        seen = (f'seen {_stamp(token.seen_time)}' if token.seen_time
+                else 'never used yet')
+        ip = f' from {_e(token.seen_ip)}' if token.seen_ip else ''
+        ends = '' if works else ' · <span class="warn">not working</span>'
+        rows += (f'<li><form method="post" action="/commanders/{commander.id}/devices/'
+                 f'{token.id}/name" class="inline">'
+                 f'<input name="label" value="{_e(token.label or "")}" maxlength="60" '
+                 f'aria-label="Name of the device">'
+                 f'<button class="ghost">Rename</button></form> '
+                 f'<span class="dim">{seen}{ip}{ends}</span> '
+                 f'<form method="post" action="/commanders/{commander.id}/devices/'
+                 f'{token.id}/drop" class="inline">'
+                 f'<input type="hidden" name="confirm" value="drop">'
+                 f'<button class="ghost">End this device</button></form></li>')
+
+    more = ''
+    if len(devices) >= deposits_util.TOKENS_PER_COMMANDER:
+        more = (f'<div class="dim">{len(devices)} devices: the oldest one ends when another '
+                f'plugin sends its key.</div>')
+
+    return f'<div class="devices"><ul>{rows}</ul>{more}</div>'
+
+
+def _stamp(moment):
+    """A moment for the device list (naive UTC); `_when` above is the same, kept short for
+    tables. A row without a time says so instead of a blank."""
+    if moment is None:
+        return '?'
+
+    return moment.strftime('%Y-%m-%d %H:%M UTC')
 
 
 def _home_counts(session):
@@ -1610,6 +1676,8 @@ def _crew_page(here_only, box, role=''):
         accounts = {a.id: a for a in session.scalars(sa.select(deposits_orm.Account))}
         logins = {c.id: accounts.get(c.account_id) for c in commanders}
         links = {}      # no one-time links any more (2.0.66); the cards show the key instead
+        # 2.0.81: the devices (upload tokens) of every name, for the card's list
+        devices = {c.id: deposits_util.devices(session, c, _now()) for c in commanders}
 
     active = sum(1 for c in commanders if c.active)
     waiting = [c.id for c in commanders if c.active and c.id in links]
@@ -1617,7 +1685,8 @@ def _crew_page(here_only, box, role=''):
 
     listed = [c for c in commanders
               if role in ('', c.role.name) or (role == 'waiting' and c.id in waiting)]
-    cards = ''.join(_commander_card(c, spotted, now, logins.get(c.id), links.get(c.id), here_only)
+    cards = ''.join(_commander_card(c, spotted, now, logins.get(c.id), links.get(c.id), here_only,
+                                    devices.get(c.id, ()))
                     for c in listed)
     if not cards:
         none = {'admin': 'No admins yet: Make admin on a card.',
@@ -1650,8 +1719,9 @@ def _hand_over(request, session, commander, note='', key=None):
     return f"""<section class="box hot"><h2>Access key of {name}</h2>{note}
 <p>Send it to them privately; it goes into RhinoSpotter's Settings, Access Key.{where}</p>
 {_copy(key or '')}
-<p class="dim">Shown only now: the database keeps a hash of it, not the key. Lost: make a new one
-on the commander's card.</p>{another}"""
+<p class="dim">Shown only now: the database keeps a hash of it, not the key. The same key goes
+into every machine's plugin - each one gets a device of its own, and a new key ends none of
+them. A key that is lost is replaced on the commander's card.</p>{another}"""
 
 
 def _trial_until(trial):
@@ -1759,8 +1829,9 @@ def show_key(request: fastapi.Request, commander_id: int):
 
     return _page(f'New key for {commander.name}', f"""<p>Keys are not shown: the database
 keeps a hash of a key, not the key itself. A lost key is replaced.</p>
-<p class="warn">The key {name} has now stops working at once. They upload and receive nothing
-until the new one is in their RhinoSpotter.</p>
+<p class="warn">The key {name} has now stops working at once. A plugin that has not sent its
+key yet gets nothing until the new one is in its RhinoSpotter. The devices already on the list
+keep working - their tokens do not belong to the key.</p>
 <form method="post" action="/commanders/{commander_id}/new-key">
 <button class="danger">Replace the key</button></form>
 <p><a href="/commanders">Back to the commanders</a></p>""", '/commanders')
@@ -1783,6 +1854,79 @@ async def new_key(request: fastapi.Request, commander_id: int):
     _log(f'new access key for commander {commander.name!r}, shown')
 
     return _crew_page(here_only, box)
+
+
+@app.post('/commanders/{commander_id}/blacklist')
+async def blacklist_switch(request: fastapi.Request, commander_id: int):
+    """Exempt a name from the blacklist, or stop the exemption (2.0.80, upstream 2.2.0). The
+    admin's own switch: the spots of a blacklisted system are hidden from everyone else."""
+    on = request.state.form.get('on', '') == '1'
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        commander = _live_commander(session, commander_id)
+        _may_change(commander)
+        commander.gets_blacklisted = on
+        deposits_util.audit(session, 'commander.blacklist',
+                            actor=_admin.get(None) or 'main',
+                            subject=commander.name, commander_id=commander.id,
+                            detail='exempt' if on else 'not exempt')
+        session.commit()
+
+    _log(f'{commander.name!r} {"exempt from" if on else "not exempt from"} the blacklist')
+
+    return _crew_page(_here_only(request), '')
+
+
+@app.post('/commanders/{commander_id}/devices/{token_id}/name')
+async def name_device(request: fastapi.Request, commander_id: int, token_id: int):
+    """Give one of a commander's devices the name the admin wants to see in the list (2.0.81)."""
+    label = request.state.form.get('label', '')
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        commander = _live_commander(session, commander_id)
+        _may_change(commander)
+        token = session.get(deposits_orm.UploadToken, token_id)
+        if token is None or token.commander_id != commander.id:
+            raise fastapi.HTTPException(404)
+
+        deposits_util.rename_device(session, token, label)
+        deposits_util.audit(session, 'device.name', actor=_admin.get(None) or 'main',
+                            subject=commander.name, commander_id=commander.id,
+                            detail=label.strip())
+        session.commit()
+
+    _log(f'device {token_id} of {commander.name!r} named {label.strip()!r}')
+
+    return _crew_page(_here_only(request), '')
+
+
+@app.post('/commanders/{commander_id}/devices/{token_id}/drop')
+async def drop_device(request: fastapi.Request, commander_id: int, token_id: int):
+    """End one device's token: that plugin has to send its access key again (2.0.81). The page
+    that asks first carries confirm=drop - a bare POST without it only asks."""
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        commander = _live_commander(session, commander_id)
+        _may_change(commander)
+        token = session.get(deposits_orm.UploadToken, token_id)
+        if token is None or token.commander_id != commander.id:
+            raise fastapi.HTTPException(404)
+
+        label = token.label or f'token {token.id}'
+        if request.state.form.get('confirm', '') != 'drop':
+            return _page(f'End {label}?', f"""<p>The device {_e(label)} of
+{_e(commander.name)} then gets nothing more through: its plugin has to send the access key
+once again. Nothing else changes - the name, its spots and its other devices stay.</p>
+<form method="post" action="/commanders/{commander_id}/devices/{token_id}/drop">
+<input type="hidden" name="confirm" value="drop">
+<button class="danger">End this device</button></form>
+<p><a href="/commanders">Back to the commanders</a></p>""", '/commanders')
+
+        deposits_util.drop_device(session, token)
+        deposits_util.audit(session, 'device.drop', actor=_admin.get(None) or 'main',
+                            subject=commander.name, commander_id=commander.id, detail=label)
+        session.commit()
+
+    _log(f'device {label!r} of {commander.name!r} ended')
+
+    return _crew_page(_here_only(request), '')
 
 
 @app.post('/commanders/{commander_id}/delete')
@@ -2874,7 +3018,7 @@ AUDIT_ACTIONS = ('account.delete', 'commander.add', 'commander.delete', 'command
                  'group.role', 'invitation.delete', 'invitation.make', 'key.new', 'key.show',
                  'login', 'logout', 'password.change', 'request.approve', 'request.make',
                  'request.reject', 'blacklist.add', 'blacklist.remove', 'webhook.add',
-                 'webhook.remove')
+                 'webhook.remove', 'commander.blacklist', 'device.name', 'device.drop')
 def _audit_lines(session, action='', who='', limit=300):
     """The newest log lines, narrowed by `action` (exact) and `who` (the actor)."""
     query = sa.select(deposits_orm.Audit).order_by(deposits_orm.Audit.id.desc()).limit(limit)

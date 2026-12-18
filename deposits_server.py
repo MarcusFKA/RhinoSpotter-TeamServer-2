@@ -735,6 +735,15 @@ async def limit_body(request, call_next):
     return await call_next(request)
 
 
+def _client_ip(request):
+    """The address an upload came from, for the device list only - never for a decision.
+    2.0.81."""
+    try:
+        return request.client.host[:60]
+    except (AttributeError, TypeError):
+        return None
+
+
 def _over_rate(commander_id):
     """True when this key sent RATE_PER_MIN requests in the last 60 s; counts this one otherwise."""
     now = time.monotonic()
@@ -848,7 +857,7 @@ def _store_entries(session, commander, deposits, counts, now):
     return fresh
 
 
-def _write_batch(commander_id, deposits, token, counts, now):
+def _write_batch(commander_id, deposits, token, counts, now, seen_ip=None):
     """Store a batch under WRITE_LOCK, adding to `counts`; issue an upload token when the
     access key was sent (`token` None). Returns (commander, issued token or None).
     Raises HTTPException 401 (key disabled since the check), 429 (daily limit), 500.
@@ -871,7 +880,8 @@ def _write_batch(commander_id, deposits, token, counts, now):
                                f'in 24 h, batch refused')
                 raise fastapi.HTTPException(status_code=429, detail="Daily limit of new deposits")
 
-            issued = deposits_util.issue_token(session, commander, now) if token is None else None
+            issued = (deposits_util.issue_token(session, commander, now, seen_ip=seen_ip)
+                      if token is None else None)
             session.commit()
         except fastapi.HTTPException:
             raise
@@ -885,7 +895,7 @@ def _write_batch(commander_id, deposits, token, counts, now):
 
 
 @app.post("/submit")
-def submit(data: dict):
+def submit(data: dict, request: fastapi.Request):
     """Store a batch, answer counts, a new upload token when the access key was sent,
     and "rev" or with "after" a download page.
     Contract: EDRhinoSpotter docs/UPLOAD.md, README.md.
@@ -914,7 +924,8 @@ def submit(data: dict):
 
     # An empty poll with a token writes nothing: no WRITE_LOCK.
     if deposits or token is None:
-        commander, issued = _write_batch(commander.id, deposits, token, counts, now)
+        commander, issued = _write_batch(commander.id, deposits, token, counts, now,
+                                         seen_ip=_client_ip(request))
 
     via = 'access key' if token is None else 'upload token'
     logger.info(f'submit: CMDR {commander.name} via {via}{", new upload token" if issued else ""}')

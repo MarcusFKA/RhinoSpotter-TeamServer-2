@@ -682,6 +682,12 @@ and module. Anything about a visitor is there with a shortened address.
 | `TOKEN_DAYS` | lifetime of an upload token in days |
 | `UPDATE_CHECK_DAYS` | how often the release is checked |
 
+Upload tokens (2.0.81): one per device, at most `TOKENS_PER_COMMANDER` = 5 per name (the oldest
+falls out), and a token unused for `DEVICE_IDLE_DAYS` = 60 days is not accepted any more. Both
+are constants in `deposits_util.py`; a **new access key ends no device**, because the token
+belongs to the machine. The commander card lists the devices with the last time they were seen,
+and can rename or end one.
+
 The **environment beats `.env`**. For a second server on the same machine:
 `DEPOSITS_ENV=/path/to/other/.env`, its own `LOG_DIR`, its own ports.
 

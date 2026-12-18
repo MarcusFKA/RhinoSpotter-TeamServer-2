@@ -528,6 +528,13 @@ class UploadToken(Declarative_Base):
     # Naive UTC.
     expires:        Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
 
+    # 2.0.81: one token per device, so a plugin on a second machine no longer ends the first
+    # one's. 'Device 1', 'Device 2', ... - the plugin sends no name of its own.
+    label:          Mapped[str | None] = mapped_column(String(60), nullable=True)
+    created_time:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    seen_time:      Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    seen_ip:        Mapped[str | None] = mapped_column(String(60), nullable=True)
+
 
 class Setting(Declarative_Base):
     """Server-wide values kept in the db (and its backups): token_secret, db_version."""
@@ -538,7 +545,7 @@ class Setting(Declarative_Base):
 
 # Release that last changed the schema: setting 'db_version', written by create_tables() and
 # upgrade. A db without it is from before 1.5.0.
-DB_VERSION = '2.0.15'
+DB_VERSION = '2.0.16'
 
 # Rigs a spot holds at most (RhinoSpotter's MAX_RIGS). A stored row above it is capped by
 # `upgrade`, and the server does not start until then (2.1.3).
@@ -582,7 +589,11 @@ ADDED_COLUMNS = (('body', 'planet_class', 'VARCHAR(60)'),
                  ('body', 'gravity', 'FLOAT'),
                  ('body', 'distance', 'FLOAT'),
                  ('commander', 'added_time', 'DATETIME'),
-                 ('commander', 'gets_blacklisted', 'BOOLEAN'))
+                 ('commander', 'gets_blacklisted', 'BOOLEAN'),
+                 ('upload_token', 'label', 'VARCHAR(60)'),
+                 ('upload_token', 'created_time', 'DATETIME'),
+                 ('upload_token', 'seen_time', 'DATETIME'),
+                 ('upload_token', 'seen_ip', 'VARCHAR(60)'))
 
 # 1.5.0 (#12, #13): (table, column) moved to role / terrain / system.address.
 # upgrade() copies and drops them.

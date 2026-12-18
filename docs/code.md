@@ -86,15 +86,19 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 
 | Function | What it does |
 |---|---|
-| `authenticate(session, key, now)` | commander for an upload token or access key, or None |
-| `issue_token(session, commander, now)` | new upload token, valid `TOKEN_DAYS`; replaces the old one |
+| `authenticate(session, key, now)` | commander for an upload token or access key, or None (a token must also pass `device_works`) |
+| `issue_token(session, commander, now, seen_ip=None)` | new upload token, valid `TOKEN_DAYS`; one per device (2.0.81): the oldest falls out past `TOKENS_PER_COMMANDER` |
+| `devices(session, commander, now)` | the commander's upload tokens, newest first |
+| `device_works(token, now)` | True while a token may upload: not past its end, not idle `DEVICE_IDLE_DAYS` |
+| `rename_device(session, token, label)` | the name the admin sees in the device list |
+| `drop_device(session, token)` | end one device's token at once |
 | `sign_token(session, name, role, expires)` | token text: payload + HMAC signature |
 | `read_token(session, token, now)` | payload of a valid, unexpired token, or None |
 | `_secret(session)` | HMAC key from the `setting` table, made on first use |
 | `_signature(session, payload)` | base64url HMAC-SHA256 of the payload |
 | `_b64(data)` | base64url without padding |
 | `add_commander(session, name, ...)` | new commander with a 64-hex key; a deleted one comes back with a new key |
-| `new_key(session, commander)` | another access key; the old one, its upload token and an unused key link end |
+| `new_key(session, commander)` | another access key; the old key and an unused key link end (2.0.81: the devices keep their tokens) |
 | `delete_commander(session, commander, now)` | key replaced, tokens removed, hidden; deposits keep the name |
 | `on_trial(commander, now)` | True while the commander may upload but not download |
 | `trial_end(until)` | text: `when you allow it` / `from <date> UTC` |

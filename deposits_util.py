@@ -358,20 +358,25 @@ def trial_end(until):
 TOKEN_DAYS = deposits_config.get('TOKEN_DAYS', 42)
 
 
+# Upload tokens one commander may have at the same time: one per device (2.0.81). The oldest
+# falls out when a new one comes, so a forgotten machine does not keep a way in forever.
+TOKENS_PER_COMMANDER = 5
+
+# A token not used for this long is not counted and is dropped when the list is looked at: a
+# plugin sends its token with every upload, so a silent device is a device that is gone.
+DEVICE_IDLE_DAYS = 60
+
+
 # setting '<KEY_LINK><commander id>': '<sha256 of the token> <valid until, naive UTC ISO>'.
 KEY_LINK = 'key_link_'
 KEY_LINK_H = 24
 
 
 def new_key(session, commander):
-    """Replace the access key; the old key, the upload token made with it and an unused key link
-    end at once."""
+    """Replace the access key; the old key and an unused key link end at once.
+    2.0.81: the upload tokens of the devices stay. They belong to a machine, not to the key - a
+    new key for one machine must not cut off the plugins that already have a token."""
     commander.access_key = access_key_hash(new_access_key())
-
-    UploadToken = deposits_orm.UploadToken
-    statement = sa.delete(UploadToken).where(UploadToken.commander_id == commander.id)
-    session.execute(statement)
-
     drop_key_link(session, commander)
 
 
@@ -473,7 +478,9 @@ def authenticate(session, key, now):
     statement = sa.select(UploadToken).where(UploadToken.token == key)
     token = session.scalars(statement).one_or_none()
 
-    if token is not None and token.expires > now and token.commander.active:
+    # 2.0.81: a token that has not been used for DEVICE_IDLE_DAYS is as good as gone - the
+    # plugin sends it with every upload, so silence means the machine is not there any more.
+    if token is not None and token.commander.active and device_works(token, now):
         return token.commander, token
 
     # Since 2.0.80 a key is stored as its SHA-256 (upstream 2.2.0); the keys of older names are
@@ -544,23 +551,82 @@ def read_token(session, token, now):
     return data
 
 
-def issue_token(session, commander, now):
-    """New upload token for `commander`, valid TOKEN_DAYS, signed with name and role (sign_token);
-    the commander's other tokens are deleted (1 row per commander, also for plugins before 8.0.0
-    that send the access key every time). Uploads look the token up in its row; the signature is
-    for an admin login.
+def issue_token(session, commander, now, seen_ip=None):
+    """New upload token for `commander`, valid TOKEN_DAYS, signed with name and role (sign_token).
+    Since 2.0.81 a commander keeps one token per device (TOKENS_PER_COMMANDER at most, the oldest
+    falls out): a plugin on a second machine no longer ends the first one's. Uploads look the
+    token up in its row; the signature is for an admin login.
     Details: docs/code.md#deposits_util
     """
     UploadToken = deposits_orm.UploadToken
-    statement = sa.delete(UploadToken).where(UploadToken.commander_id == commander.id)
-    session.execute(statement)
+    older = session.scalars(sa.select(UploadToken)
+                            .where(UploadToken.commander_id == commander.id)
+                            .order_by(UploadToken.id)).all()
+
+    # A full list gives up its oldest entry; the one that just came in is the newest device.
+    for gone in older[:max(0, len(older) - TOKENS_PER_COMMANDER + 1)]:
+        session.delete(gone)
 
     expires = now + datetime.timedelta(days=TOKEN_DAYS)
     signed = sign_token(session, commander.name, commander.role.name, expires)
-    token = UploadToken(commander_id=commander.id, expires=expires, token=signed)
+    token = UploadToken(commander_id=commander.id, expires=expires, token=signed,
+                        label=_device_label(older, seen_ip), created_time=now,
+                        seen_time=now, seen_ip=seen_ip)
     session.add(token)
 
     return token
+
+
+def _device_label(tokens, seen_ip=None):
+    """'Device 3' for a token that comes next: the lowest number no live token of the commander
+    uses. `tokens` are the commander's tokens. An address that is already known gets its own
+    name, so a machine that lost its token is recognised in the list."""
+    taken = {t.label for t in tokens if t.label}
+
+    for old in tokens:
+        if seen_ip and old.seen_ip == seen_ip and old.label:
+            return old.label
+
+    number = 1
+    while f'Device {number}' in taken:
+        number += 1
+
+    return f'Device {number}'
+
+
+def rename_device(session, token, label):
+    """Name a device in the list (the admin does); the caller commits."""
+    token.label = (label or '').strip()[:60] or None
+    session.flush()
+
+    return token
+
+
+def drop_device(session, token):
+    """End one device's token at once: that plugin has to send its access key again."""
+    session.delete(token)
+
+
+def devices(session, commander, now):
+    """The commander's upload tokens, newest first, with whether each still works."""
+    UploadToken = deposits_orm.UploadToken
+    statement = (sa.select(UploadToken).where(UploadToken.commander_id == commander.id)
+                 .order_by(UploadToken.id.desc()))
+
+    return session.scalars(statement).all()
+
+
+def device_works(token, now):
+    """Whether a token still lets a plugin upload: not past its end and not idle too long."""
+    if token.expires <= now:
+        return False
+
+    # A row from before 2.0.81 has no times: it is only judged by its end.
+    last = token.seen_time or token.created_time
+    if last is None:
+        return True
+
+    return now - last <= datetime.timedelta(days=DEVICE_IDLE_DAYS)
 
 
 def surface_distance(radius, lat1, lon1, lat2, lon2):

@@ -583,7 +583,9 @@ def main():
           r.text[:120])
     count = conn.execute("SELECT COUNT(*) FROM upload_token t JOIN commander c ON c.id = t.commander_id"
                          " WHERE c.name = 'Bob'").fetchone()[0]
-    check("17 a new token deletes the commander's older ones: 1 row for Bob", count == 1, str(count))
+    # 2.0.81: one token per device - a second plugin no longer ends the first one's.
+    check("17 a new token keeps the commander's older ones (one per device since 2.0.81): 2 rows for Bob",
+          count == 2, str(count))
     plugin_upload(url, keys["Bob"])
     bob_token = server_token()
     cli("disable", "Bob", env=env)

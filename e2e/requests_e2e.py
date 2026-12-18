@@ -213,6 +213,14 @@ def main():
     check("3 resend with the token: 3 same, no new token", status == 200 and answer.get("same") == 3
           and "upload_token" not in answer, {k: answer.get(k) for k in ("new", "same")})
 
+    # 2.0.81: one token per device. A second machine sends the same access key and gets a token
+    # of its own - the first machine keeps working (until 2.0.80 the new token deleted it).
+    status, answer = submit(keys["Alpha"], [])
+    second = answer.get("upload_token")
+    check("3b a second device (same key) gets its own token, and the first device still uploads",
+          status == 200 and second and second != token and submit(token, [a1])[0] == 200,
+          f"second={bool(second)} first={token[:8]}")
+
     b1 = deposit("A", 10.0003, 20.0, amount="Low", rigs=9, density="High")          # 33 m from a1
     status, answer = submit(keys["Bravo"], [b1])
     check("4 Bravo 33 m from Alpha's A: changed 1 (amount), no new row", status == 200 and answer.get("changed") == 1
@@ -459,6 +467,27 @@ def main():
     check("28 trial date passed: rev in the answer without an admin step, download from 0 has the team's deposits; "
           "Allow on a deleted commander: 404",
           "rev" in ended and f"E2E Req {RUN} A" in echo_got and allow_deleted == 404, f"{sorted(ended)}, {allow_deleted}")
+
+    # --- 30/31) 2.0.81: the devices of a name, named and ended by the admin
+    alpha = commander_id(names["Alpha"])
+    _, home = _admin_call(ADMIN + "/commanders")
+    alpha_card = card(home, names["Alpha"])
+    found = re.search(r'/commanders/%d/devices/(\d+)/name' % alpha, alpha_card) if alpha else None
+    check("30 the card lists the name's devices (two of Alpha's machines)", bool(found)
+          and alpha_card.count('/drop"') >= 2, f"id={alpha} found={bool(found)}")
+
+    if found:
+        first_device = found.group(1)
+        status, _ = admin_post(f"/commanders/{alpha}/devices/{first_device}/name", {"label": "Workshop PC"})
+        _, home = _admin_call(ADMIN + "/commanders")
+        named = 'value="Workshop PC"' in card(home, names["Alpha"])
+        # Ending a device asks first: a POST without confirm only shows the question.
+        asked, page = admin_post(f"/commanders/{alpha}/devices/{first_device}/drop", {})
+        _, home = _admin_call(ADMIN + "/commanders")
+        check("31 a device can be named, and ending it asks before it happens",
+              status == 200 and named and asked == 200 and 'End this device' in page
+              and card(home, names["Alpha"]).count('/drop"') >= 2,
+              f"name={status} named={named} asked={asked}")
 
     if not os.path.exists(EDGE):
         lines.append("SKIP  29 screenshots: Microsoft Edge not found")
