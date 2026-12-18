@@ -35,6 +35,7 @@ import deposits_auth
 import deposits_discord
 import deposits_login
 import deposits_migration
+import deposits_grounds
 import deposits_orm
 import deposits_sharing
 import deposits_update
@@ -187,6 +188,12 @@ th { font-size: 12px; letter-spacing: .1em; text-transform: uppercase; color: va
 /* "new" beside a find (2.0.77): a small picture, so it reads at a glance and can be replaced
    without touching the code; it sits in the material cell, vertically centred. */
 img.new { vertical-align: middle; margin-left: 4px; border: 0; image-rendering: pixelated; }
+/* what the body itself says (2.0.78): the ground from its type and volcanism, and the
+   materials the mining sheet measured for that ground - folded, so a long list stays short */
+.body .ground { font-weight: 600; color: var(--soft); }
+.yield { font-size: 13px; line-height: 1.6; }
+.yield .row { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.yield b { font-family: var(--mono); }
 tr.new td { background: #16241c; }
 .acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .acts form { margin: 0; }
 button { font: 500 13px "Segoe UI", system-ui, sans-serif; min-height: 36px; padding: 0 12px;
@@ -3875,13 +3882,53 @@ def _sort_link(key, direction):
     return '/deposits?' + urllib.parse.urlencode({k: v for k, v in params.items() if v})
 
 
+def _yield_block(body):
+    """What the mining sheet measured for this body's ground (2.0.78): its best materials
+    with the share of mining locations that carried them and the median price. Empty when
+    the ground is unknown or the sheet is not there."""
+    ground = deposits_grounds.ground_of(body)
+    if not ground:
+        return ''
+
+    rows = deposits_grounds.sheet().best(ground, limit=6)
+    if not rows:
+        return ''
+
+    cells = ''.join(f'<span>{_e(row["material"])} <b>{row["pct"]:.0f}%</b>'
+                    f'<span class="dim"> · {row.get("median") or 0:,} Cr/t</span></span>'
+                    for row in rows)
+    sample = deposits_grounds.sheet().sample(ground)
+
+    return (f'<div class="yield"><span class="label">Usually on {_e(deposits_grounds.label(ground))}'
+            f'{f" · measured over {sample:,} mining locations" if sample else ""}</span>'
+            f'<div class="row">{cells}</div></div>')
+
+
+def _body_facts(body):
+    """Gravity and distance to arrival, when Spansh told them (2.0.78)."""
+    facts = []
+    if body is not None and body.gravity:
+        facts.append(f'{body.gravity:.2f} g')
+    if body is not None and body.distance:
+        facts.append(f'{body.distance:,.0f} ls')
+
+    return ''.join(f'<span class="dim">{_e(fact)}</span>' for fact in facts)
+
+
 def _body_block(system_name, body, deposits, back, open_all, best, hidden):
-    """One body of a system: its type (from Spansh, when known), count, its table."""
+    """One body of a system: its type and ground (from Spansh, when known), how many mining
+    locations it has, count, its table, and what the sheet says the ground yields."""
     gone = sum(1 for d in deposits if d.deleted_time)
     summary = _plural(len(deposits) - gone, 'deposit')
     if gone:
         summary += f' · {gone} deleted'
     kind = body.planet_class if body is not None else None
+    ground = deposits_grounds.ground_of(body)
+    ground_text = deposits_grounds.label(ground)
+    if ground_text and ground_text != kind:
+        kind = f'{kind} · {ground_text}' if kind else ground_text
+    spots = (f'{body.locations:,} mining location'
+             f'{"" if body.locations == 1 else "s"}' if body is not None and body.locations else '')
     badge = '<span class="badge off">BLACKLISTED</span>' if (hidden and body is not None
                                                              and body.system_id in hidden) else ''
 
@@ -3895,8 +3942,11 @@ def _body_block(system_name, body, deposits, back, open_all, best, hidden):
 
     return (f'<details class="body"{" open" if open_all else ""}>'
             f'<summary><b>{_e(body.name if body is not None else "(no body)")}</b>'
-            f'{f"<span class=\'dim\'>{_e(kind)}</span>" if kind else ""}'
+            f'{f"<span class=\'ground\'>{_e(kind)}</span>" if kind else ""}'
+            f'{f"<span class=\'dim\'>{_e(spots)}</span>" if spots else ""}'
+            f'{_body_facts(body)}'
             f'<span class="mono dim">{summary}</span>{badge}</summary>'
+            f'{_yield_block(body)}'
             f'<div class="scroll"><table class="spots">{header}{rows}</table></div></details>')
 
 

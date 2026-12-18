@@ -229,6 +229,7 @@ def main():
     os.environ['DEPOSITS_DB'] = str(server.db)
     # Eigene Datei der Suite: create_tables() darf nur sie leeren (Wächter seit 2026-12-17).
     os.environ['DEPOSITS_ALLOW_WIPE'] = '1'
+    import deposits_grounds
     import deposits_orm
 
     env = getattr(server, 'env', None)
@@ -769,6 +770,39 @@ def main():
             status, page = ada_ui.page('/deposits?new=1')
             check(54, status == 200 and 'Nothing found' in page,
                   'and after that look it is empty')
+
+            # --- what the body itself says (2.0.78): the ground from its type and volcanism,
+            # its mining locations, and what the mining sheet measured for that ground.
+            with deposits_orm.SessionFactory() as session:
+                body = session.scalar(sqlalchemy.select(deposits_orm.Body)
+                                      .where(deposits_orm.Body.id == 1))
+                body.planet_class = 'Rocky'
+                body.volcanism = 'Metallic Magma'
+                body.ground = deposits_grounds.classify(body.planet_class, body.volcanism)
+                body.locations = 12
+                body.gravity = 0.981
+                body.distance = 1234.6
+                session.commit()
+                ground = body.ground
+            status, page = ada_ui.page('/deposits')
+            check(55, status == 200 and 'Rocky [metallic magma]' in page,
+                  f'the body shows the ground its volcanism makes ({status})')
+            check(56, '12 mining locations' in page and '0.98 g' in page and '1,235 ls' in page,
+                  'the mining locations, gravity and distance stand beside it')
+            best = deposits_grounds.sheet().best(ground, limit=1)
+            name = best[0]['material'] if best else 'Sapphire'
+            check(57, f'{name} <b>' in page,
+                  f'the materials of that ground are listed ({name})')
+            with deposits_orm.SessionFactory() as session:
+                body = session.scalar(sqlalchemy.select(deposits_orm.Body)
+                                      .where(deposits_orm.Body.id == 1))
+                body.planet_class = None
+                body.volcanism = None
+                body.ground = None
+                body.locations = None
+                body.gravity = None
+                body.distance = None
+                session.commit()
             ada_ui.close()
         finally:
             ui.close()

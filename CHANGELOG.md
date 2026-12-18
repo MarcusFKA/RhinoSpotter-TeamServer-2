@@ -1,3 +1,31 @@
+## 2.0.78
+
+- **What the body itself says.** Beside the planet type, a body now shows what decides whether
+  the flight is worth it: the **ground** its type and volcanism make it, how many **mining
+  locations** it has, its **gravity** and **distance to arrival** - and, folded into its line,
+  the materials that ground usually carries.
+  - **The ground** comes from the plugin's own rule (`rs_core/grounds.py` in
+    Fumlop/EDRhinoSpotter), kept identical here: a Rocky body with metallic magma is not the
+    same ground as one without. `deposits_grounds.classify()` is that rule.
+  - **`mining_sheet.json`** ships with the module (same repository, GPL-3.0, with its origin
+    noted inside): per ground the materials seen at its mining locations, the share of locations
+    that carried them, the median price in Cr/t, and how many locations were measured. The page
+    lists the six that pay best, e.g. `Alexandrite 39% · Monazite 36% · Serendibite 29%`.
+  - **No extra request to Spansh:** the lookup already fetched the whole dump and kept only
+    `subType`. `fill()` now writes volcanism, ground, mining locations (Spansh's
+    `$PlanetaryMiningLocation_Name;` count), gravity (g -> m/s2) and distance as well.
+  - **db 2.0.14**: `body.volcanism`, `body.ground`, `body.locations`, `body.gravity`,
+    `body.distance`. A body whose type was filled before 2.0.14 has no ground yet and is asked
+    for once more - the marker of a system already answered is cleared for exactly that case.
+  - **Nothing is invented:** a body Spansh lists without volcanism keeps the ground its type
+    gives (an Icy body stays Icy); a body Spansh does not list keeps its type and gets no
+    materials.
+  - **A missing or broken sheet** costs no page: the bodies still show, only the material line
+    is empty.
+- **Tests:** `e2e/spansh_e2e.py` 20/20 (volcanism, ground, locations, gravity, distance, the
+  ground rule against the plugin's cases, the sheet), `e2e/sharing_e2e.py` 60/60 (the body line
+  and its material line on the page).
+
 ## 2.0.77
 
 - **"new" beside a find.** The Deposits page marks what arrived since you last looked - a small

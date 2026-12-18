@@ -3,9 +3,12 @@
 RhinoSpotter reads the same dump for its own display (`rs_core/spansh.py`):
 `https://spansh.co.uk/api/dump/<SystemAddress>` lists every body of the system with its
 `subType` ("Rocky body", "Icy body", "High metal content body", ...), plus what else the plugin
-shows (volcanism, gravity, distance to arrival, the mining signals). The team server keeps only
-the type: it is the one thing a spotter wants beside the body's name on /deposits, and the
-plugin never sends it (the upload format has no field for it).
+shows (volcanism, gravity, distance to arrival, the mining signals). The plugin never sends the type (the upload format has no field for it).
+
+Since 2.0.14 the team server keeps what a spotter needs beside the body's name: the type, the
+volcanism, the ground it makes the body (`deposits_grounds.classify`), how many mining locations
+it has, gravity and the distance to arrival. The plugin reads the same fields from the same dump
+(`rs_core/spansh.py`).
 
 When it is asked:
   - only for bodies that have a system address and a journal body id (without them the dump
@@ -33,6 +36,7 @@ import urllib.request
 
 import sqlalchemy as sa
 
+import deposits_grounds
 import deposits_orm
 
 logger = logging.getLogger('deposits_server')
@@ -127,11 +131,14 @@ def wanted(session, now=None, limit=PER_RUN):
     done = _done(session)
     System, Body = deposits_orm.System, deposits_orm.Body
 
+    # A body wants an answer when its type is still missing, or when it has a type from
+    # before 2.0.14 and nothing from the newer fields yet (those are filled once; a body
+    # without volcanism keeps `ground`, so it is not asked for again).
     rows = session.execute(
         sa.select(System.address, Body.journal_id)
         .join(Body, Body.system_id == System.id)
         .where(System.address.is_not(None), Body.journal_id.is_not(None),
-               Body.planet_class.is_(None))).all()
+               sa.or_(Body.planet_class.is_(None), Body.ground.is_(None)))).all()
 
     by_system = collections.OrderedDict()
     for address, body_id in rows:
@@ -183,9 +190,30 @@ def dump(address, opener=urllib.request.urlopen):
     return bodies, None
 
 
+def _minutes(value):
+    """Spansh's distance to arrival in ls -> rounded, or None."""
+    return round(value, 1) if isinstance(value, (int, float)) else None
+
+
+def _gravity(value):
+    """Spansh's gravity in g -> m/s2, the unit the journal uses, or None."""
+    return round(value * deposits_grounds.G, 3) if isinstance(value, (int, float)) else None
+
+
+def _text(value, limit=60):
+    """A Spansh text -> stripped and cut to the column's width, or None."""
+    text = ' '.join(str(value or '').split())
+
+    return text[:limit] or None
+
+
 def fill(session, address, bodies, now=None):
-    """Write the types of `address`'s bodies into `body.planet_class` where it is still empty
-    -> number of bodies filled."""
+    """Write what Spansh says about `address`'s bodies -> number of bodies written.
+
+    The type goes in where it is still empty; volcanism, ground, mining locations, gravity
+    and distance are written where nothing is stored yet. A body Spansh lists but the
+    team server has no deposit for is not created here - it has no row to write to.
+    """
     now = now or _now()
     System, Body = deposits_orm.System, deposits_orm.Body
 
@@ -193,7 +221,7 @@ def fill(session, address, bodies, now=None):
     if system is None:
         return 0
 
-    types = {}
+    found = {}
     for body in bodies:
         # Spansh names the body `bodyId` - the same number the journal puts into
         # `body.journal_id` (2.0.72; before this looked at `id64`, the 17-digit system address
@@ -204,20 +232,44 @@ def fill(session, address, bodies, now=None):
 
         sub_type = body.get('subType') or body.get('type')
         if isinstance(body_id, int) and sub_type:
-            types[body_id] = short(sub_type)
+            found[body_id] = body
 
-    if not types:
+    if not found:
         return 0
 
-    filled = 0
+    written = 0
     rows = session.scalars(sa.select(Body).where(Body.system_id == system.id,
-                                                 Body.journal_id.in_(list(types)))).all()
+                                                 Body.journal_id.in_(list(found)))).all()
     for row in rows:
-        if row.planet_class is None:
-            row.planet_class = types[row.journal_id]
-            filled += 1
+        body = found[row.journal_id]
+        before = (row.planet_class, row.ground)
 
-    return filled
+        if row.planet_class is None:
+            row.planet_class = short(body.get('subType') or body.get('type'))
+
+        # A moon and its planet can carry the same subType; the volcanism is what tells
+        # them apart, so the ground is computed from this body's own values.
+        volcanism = _text(body.get('volcanismType'))
+        if volcanism is not None and row.volcanism is None:
+            row.volcanism = volcanism
+        if row.ground is None:
+            row.ground = deposits_grounds.classify(row.planet_class,
+                                                   row.volcanism or volcanism)
+
+        signals = (body.get('signals') or {}).get('signals') or {}
+        count = signals.get(deposits_grounds.MINING_SIGNAL)
+        if isinstance(count, int) and row.locations is None:
+            row.locations = count
+
+        if row.gravity is None:
+            row.gravity = _gravity(body.get('gravity'))
+        if row.distance is None:
+            row.distance = _minutes(body.get('distanceToArrival'))
+
+        if (row.planet_class, row.ground) != before:
+            written += 1
+
+    return written
 
 
 def _address(value):

@@ -49,7 +49,11 @@ ANSWER = {
             {'bodyId': 19, 'id64': 72067060011771313, 'type': 'Planet',
              'subType': 'Icy body', 'name': 'Amarak A 2 a'},
             {'bodyId': 23, 'id64': 36038262992807441, 'type': 'Planet',
-             'subType': 'Icy body', 'name': 'Amarak B 1'},
+             'subType': 'Icy body', 'name': 'Amarak B 1', 'isLandable': True,
+             'volcanismType': 'Major Water Geysers', 'gravity': 0.1,
+             'distanceToArrival': 1234.5678,
+             'signals': {'signals': {'$PlanetaryMiningLocation_Name;': 7,
+                                     '$SAA_SignalType_Human;': 2}}},
             {'bodyId': 24, 'id64': 36038262992807897, 'type': 'Barycentre',
              'subType': None, 'name': 'Amarak Barycentre'},
         ],
@@ -162,6 +166,85 @@ def main():
         bodies, problem = deposits_spansh.dump(9465973843377, opener=failing)
         check(10, bodies is None and problem == 'HTTP 502',
               f'Spansh\'s error is reported, not swallowed ({problem})')
+
+    # --- 7) 2.0.14: volcanism, ground, mining locations, gravity, distance
+    with deposits_orm.SessionFactory() as session:
+        session.execute(__import__('sqlalchemy').delete(deposits_orm.Body))
+        session.execute(__import__('sqlalchemy').delete(deposits_orm.System))
+        session.commit()
+
+        system = deposits_orm.System(name='Amarak', address=9465973843377)
+        session.add(system)
+        session.flush()
+        session.add(deposits_orm.Body(name='Amarak B 1', system_id=system.id, journal_id=23))
+        session.add(deposits_orm.Body(name='Amarak A 2 a', system_id=system.id, journal_id=19))
+        session.commit()
+
+        deposits_spansh.fill(session, 9465973843377, ANSWER['system']['bodies'])
+        session.commit()
+
+        icy = session.scalar(__import__('sqlalchemy').select(deposits_orm.Body)
+                             .where(deposits_orm.Body.journal_id == 23))
+        check(11, icy.volcanism == 'Major Water Geysers'
+              and icy.ground == 'icy',
+              f'the volcanism and the ground land on the body ({icy.volcanism}, {icy.ground})')
+        check(12, icy.locations == 7,
+              f'the mining locations come from Spansh\'s signal count ({icy.locations})')
+        check(13, icy.gravity == 0.981 and icy.distance == 1234.6,
+              f'gravity in m/s2 and the distance in ls ({icy.gravity}, {icy.distance})')
+
+        # a body Spansh lists without volcanism still gets a ground: the type decides
+        plain = session.scalar(__import__('sqlalchemy').select(deposits_orm.Body)
+                               .where(deposits_orm.Body.journal_id == 19))
+        check(14, plain.ground == 'icy' and plain.locations is None and plain.gravity is None,
+              f'a body without those fields keeps the ground from its type ({plain.ground})')
+
+        # asked once: nothing from 2.0.14 is missing any more
+        again = [address for address, _ in deposits_spansh.wanted(session)]
+        check(15, again == [], f'nothing is asked for twice ({again})')
+
+        # a body from before 2.0.14 (type only) is asked for again
+        session.add(deposits_orm.Body(name='Amarak A 1 e', system_id=system.id, journal_id=14,
+                                      planet_class='Rocky'))
+        session.commit()
+        session.execute(__import__('sqlalchemy').delete(deposits_orm.Setting)
+                        .where(deposits_orm.Setting.name == deposits_spansh.KEY_DONE))
+        session.commit()
+        again = [address for address, _ in deposits_spansh.wanted(session)]
+        check(16, again == ['9465973843377'],
+              f'a body with a type from before 2.0.14 is asked for again ({again})')
+
+    # --- 8) the ground rule itself (the plugin's rs_core/grounds.py)
+    import deposits_grounds
+    cases = [
+        ('Rocky body', 'Major Rocky Magma', 'rock 80%+ [rocky magma]'),
+        ('Rocky body', 'major rocky magma volcanism', 'rock 80%+ [rocky magma]'),
+        ('Rocky body', 'Metallic Magma', 'rock 80%+ [metallic magma]'),
+        ('Rocky body', 'Silicate Vapour Geysers', 'rock 80%+ [silicate vapour geysers]'),
+        ('Rocky body', 'Minor Silicate Magma', 'rock 80%+ [silicate magma]'),
+        ('Rocky body', 'Water Magma', 'rock 80%+ [other volcanism]'),
+        ('Rocky body', None, 'rock 80%+ [none]'),
+        ('Rocky body', 'No Volcanism', 'rock 80%+ [none]'),
+        ('High metal content world', 'Major Rocky Magma', 'high-metal-content'),
+        ('Metal-rich body', None, 'metal-rich'),
+        ('Rocky Ice body', 'Minor Water Magma', 'rocky-ice'),
+        ('Icy body', 'Major Water Geysers', 'icy'),
+    ]
+    wrong = [(kind, volcanism, deposits_grounds.classify(kind, volcanism), want)
+             for kind, volcanism, want in cases
+             if deposits_grounds.classify(kind, volcanism) != want]
+    check(17, not wrong, f'the ground rule matches the plugin\'s ({wrong})')
+
+    # --- 9) the sheet ships and answers
+    sheet = deposits_grounds.sheet()
+    check(18, sheet.loaded and not sheet.error,
+          f'mining_sheet.json is there ({len(sheet.grounds)} grounds, {sheet.error})')
+    magma = [row['material'] for row in sheet.best('rock 80%+ [metallic magma]', 3)]
+    check(19, 'Sapphire' in magma or 'Alexandrite' in magma,
+          f'the best materials of a ground come back ({magma})')
+    check(20, sheet.price('Sapphire') > deposits_grounds.HIGH_VALUE_MIN
+          and 'Copper' not in sheet.worth(('Sapphire', 'Copper')),
+          'worth() drops what pays little')
 
     print()
     print(f'{ok_count}/{ok_count + len(fails)} - fails: {fails}')

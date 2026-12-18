@@ -550,7 +550,18 @@ beside it, and a marker file `maintenance.on` that switches it on.
    the page and the count in the side bar agree. The main login is left out. The picture sits
    beside `deposits_admin.py` as `new.gif` and can be replaced without a code change.
 
-8. **By hand, without the app:** create `maintenance.on` (`type NUL > maintenance.on` on Windows,
+8. **What a body carries (2.0.78).** The Spansh lookup already fetched the whole dump; since
+   2.0.78 `fill()` keeps more of it: `body.volcanism`, `body.ground`, `body.locations`
+   (Spansh's `$PlanetaryMiningLocation_Name;` count), `body.gravity` (g -> m/s2) and
+   `body.distance`. The ground is computed by `deposits_grounds.classify()`, which must stay
+   identical to `rs_core/grounds.py` in Fumlop/EDRhinoSpotter - the percentages in
+   `mining_sheet.json` were measured with that rule. The sheet ships with the module (GPL-3.0,
+   its origin is noted inside the file); a missing or broken one only empties the material line.
+   **A body filled before 2.0.14** has a type but no ground, so its system is asked once more:
+   delete the `spansh_done` setting row to have old systems re-asked, or wait for
+   `GOOD_DAYS` (30).
+
+9. **By hand, without the app:** create `maintenance.on` (`type NUL > maintenance.on` on Windows,
    `touch maintenance.on` on Linux), edit the json, and delete the marker when you are done. Set
    `"away": true` too if the team server itself should step aside; the marker alone only shows the
    page.

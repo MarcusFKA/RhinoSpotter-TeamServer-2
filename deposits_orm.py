@@ -77,6 +77,16 @@ class Body(Declarative_Base):
     # team server itself (deposits_spansh, DB 2.0.12). None: not looked up yet.
     planet_class:   Mapped[str | None] = mapped_column(String(60), nullable=True)
 
+    # What Spansh says about the body beyond its type (deposits_spansh, DB 2.0.14): the
+    # volcanism as Spansh writes it ("Major Rocky Magma"), the ground it makes the body
+    # (deposits_grounds.classify), how many mining locations it has, gravity in m/s2 and
+    # the distance to arrival in ls. None: not asked yet.
+    volcanism:      Mapped[str | None] = mapped_column(String(60), nullable=True)
+    ground:         Mapped[str | None] = mapped_column(String(40), nullable=True)
+    locations:      Mapped[int | None] = mapped_column(Integer, nullable=True)
+    gravity:        Mapped[float | None] = mapped_column(Float, nullable=True)
+    distance:       Mapped[float | None] = mapped_column(Float, nullable=True)
+
     def __repr__(self):
         return f'<{self.__class__.__name__} "{self.name}">'
 
@@ -523,7 +533,7 @@ class Setting(Declarative_Base):
 
 # Release that last changed the schema: setting 'db_version', written by create_tables() and
 # upgrade. A db without it is from before 1.5.0.
-DB_VERSION = '2.0.13'
+DB_VERSION = '2.0.14'
 
 # Rigs a spot holds at most (RhinoSpotter's MAX_RIGS). A stored row above it is capped by
 # `upgrade`, and the server does not start until then (2.1.3).
@@ -560,7 +570,12 @@ ADDED_COLUMNS = (('body', 'planet_class', 'VARCHAR(60)'),
                  ('deposit', 'terrain_id', 'INTEGER REFERENCES terrain(id)'),
                  ('account', 'deposits_seen', 'DATETIME'),
                  ('account', 'login_before', 'DATETIME'),
-                 ('account', 'new_after_hours', 'INTEGER'))
+                 ('account', 'new_after_hours', 'INTEGER'),
+                 ('body', 'volcanism', 'VARCHAR(60)'),
+                 ('body', 'ground', 'VARCHAR(40)'),
+                 ('body', 'locations', 'INTEGER'),
+                 ('body', 'gravity', 'FLOAT'),
+                 ('body', 'distance', 'FLOAT'))
 
 # 1.5.0 (#12, #13): (table, column) moved to role / terrain / system.address.
 # upgrade() copies and drops them.
