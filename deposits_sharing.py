@@ -371,6 +371,10 @@ def set_shares(session, deposit, shares, now=None):
     deposit.sharing = 'shared' if wanted else 'private'
     session.flush()
 
+    # What a webhook may want to hear about (2.0.80): the group and team shares that are new.
+    # Returned instead of sent here, so the sharing rules stay free of Discord.
+    fresh = [(scope, scope_id) for scope, scope_id in added if scope in ('group', 'team')]
+
     if added or removed:
         # The audit log keeps every change of who may see what (PLAN.md phase 3). Deposits
         # created by an upload are not audited here: a new deposit is the upload's own line.
@@ -383,7 +387,45 @@ def set_shares(session, deposit, shares, now=None):
                                     f'{scope}:{scope_id}' if scope_id else scope
                                     for scope, scope_id in removed)}, now=now)
 
-    return len(added), len(removed)
+    return len(added), len(removed), fresh
+
+
+def tell_webhooks(session, deposit, fresh, now=None):
+    """Tell the Discord webhooks of the groups - and of the team server - that a find was just
+    shared with them (2.0.80) -> how many messages went out.
+
+    A webhook is a plain POST, so this needs no login and no bot. The group's own switch
+    (`on_new`) decides, and the main webhook switch inside `send_webhooks`. Best effort: a
+    webhook that fails never stops the share.
+    """
+    if not fresh:
+        return 0
+
+    import deposits_discord                       # here, not at the top: that module imports this one
+
+    try:
+        sent = 0
+        commander_name = deposit.commander.name if deposit.commander is not None else '?'
+        text = None
+        for scope, scope_id in fresh:
+            if scope == 'team':
+                target = deposits_discord.TEAM_SCOPE
+            elif deposits_discord.wants(
+                    deposits_discord.webhooks(session, scope_id), 'on_new'):
+                target = scope_id
+            else:
+                continue
+
+            text = text or deposits_discord.find_text(deposit, commander_name)
+            sent += deposits_discord.send_webhooks(session, target, 'on_new', text)
+    except Exception:
+        import logging
+        logging.getLogger('deposits_server').exception(
+            f'sharing: announcing deposit {deposit.id} failed')
+
+        return 0
+
+    return sent
 
 
 def new_account(session, commander):

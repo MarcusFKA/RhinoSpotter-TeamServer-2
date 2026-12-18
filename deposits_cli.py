@@ -495,7 +495,8 @@ def import_file(path, check=False):
             elif commander.deleted_time or not commander.active:
                 inactive[commander.name] = 'deleted' if commander.deleted_time else 'disabled'
 
-            counts[deposits_server.store(session, commander, fields, now)] += 1
+            state, _marked = deposits_server.store(session, commander, fields, now)
+            counts[state] += 1
 
         if check:
             session.rollback()

@@ -515,7 +515,8 @@ def _share_rev(session, commander_id, deposit_id):
 
 
 def store(session, commander, fields, now):
-    """Insert or update the one row for this deposit. Returns 'new', 'changed' or 'same'.
+    """Insert or update the one row for this deposit. Returns (state, marked): state is
+    'new', 'changed' or 'same'; marked says this upload set the Depleted mark (2.0.80).
 
     The spotter (first uploader) may change location, rigs, density, terrain, marked_at,
     planet_radius. Anyone: amount, a depleted mark (depleted_by = the sender), a missing
@@ -543,7 +544,7 @@ def store(session, commander, fields, now):
 
     # Deleted by the admin: a resend does not bring it back.
     if deposit is not None and deposit.deleted_time is not None:
-        return 'same'
+        return 'same', False
 
     created = deposit is None
     if created:
@@ -599,6 +600,8 @@ def store(session, commander, fields, now):
     amount = deposits_util.lookup(session, deposits_orm.Amount, fields['amount'])
     deposit.amount = amount or deposit.amount
 
+    was_depleted = bool(deposit.depleted)
+
     # Only a commander who may see the find marks it depleted: an upload that names a stranger's
     # private bookmark is not a field report, it is a blind guess.
     if created or deposits_sharing.sees(session, commander.id, deposit):
@@ -606,7 +609,7 @@ def store(session, commander, fields, now):
     session.flush()
 
     if not created and _state(deposit) == before:
-        return 'same'
+        return 'same', False
 
     deposit.rev = deposits_util.next_rev(session)
     deposit.import_state = deposits_util.lookup(session, deposits_orm.ImportState, 'pending')
@@ -621,9 +624,18 @@ def store(session, commander, fields, now):
     if created:
         logger.info(f'store: new deposit {deposit.id}, account {deposit.account_id}, '
                     f'sharing {deposit.sharing}')
-        _tell_discord(session, commander, deposit, depleted=False)
 
-    return 'new' if created else 'changed'
+    # What Discord hears (2.0.80): a new find, and a Depleted mark that this upload set. The
+    # share is told about separately (deposits_sharing.tell_webhooks) - that is how the plugin
+    # works: a find is uploaded private and shared afterwards, and a webhook that only listened
+    # to new uploads never heard of a bookmark shared later.
+    marked = not was_depleted and bool(deposit.depleted)
+    if created:
+        _tell_discord(session, commander, deposit, depleted=False)
+    elif marked:
+        _tell_discord(session, commander, deposit, depleted=True)
+
+    return ('new' if created else 'changed'), marked
 
 
 def _clear_depleted(deposit):
@@ -820,7 +832,7 @@ def _store_entries(session, commander, deposits, counts, now):
             logger.warning(f'submit: CMDR {commander.name!r}, entry {index} skipped: {reason}')
             continue
 
-        result = store(session, commander, fields, now)
+        result, _marked = store(session, commander, fields, now)
         counts[result] += 1
 
         is_fresh = fields['marked_at'] is None or fields['marked_at'] > fresh_since

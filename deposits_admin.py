@@ -4358,8 +4358,10 @@ async def share_one(request: fastapi.Request, deposit_id: int):
             share = (scope, int(value) if value.isdigit() else None)
             after_list = [(s, i) for s, i, _ in _share_targets(session, deposit.id)
                           if (s, i) != share]
-            deposits_sharing.set_shares(session, deposit, after_list)
+            _added, _removed, fresh = deposits_sharing.set_shares(session, deposit, after_list)
             session.commit()
+            # The group's channel hears of it (2.0.80) - a share is news, taking one back is not.
+            deposits_sharing.tell_webhooks(session, deposit, fresh)
             after = _share_text(_share_targets(session, deposit.id))
             _log(f'deposit {deposit_id} sharing {before} -> {after}')
 
@@ -4370,8 +4372,9 @@ async def share_one(request: fastapi.Request, deposit_id: int):
             return _back(_with_note(back, 'That share is not one of yours to give.', bad=True))
 
         after_list = _shares_after(session, deposit, wanted)
-        deposits_sharing.set_shares(session, deposit, after_list)
+        _added, _removed, fresh = deposits_sharing.set_shares(session, deposit, after_list)
         session.commit()
+        deposits_sharing.tell_webhooks(session, deposit, fresh)
         after = _share_text(_share_targets(session, deposit.id))
         _log(f'deposit {deposit_id} sharing {before} -> {after}')
 
@@ -4391,6 +4394,7 @@ async def share_many(request: fastapi.Request):
         raise fastapi.HTTPException(403)
 
     changed = skipped = foreign = 0
+    told = []
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         names = _my_names(session, request.state.account_id, main=_is_main())
         mine = {c.id for c in names}
@@ -4414,10 +4418,15 @@ async def share_many(request: fastapi.Request):
                 continue
 
             after_list = _shares_after(session, deposit, wanted)
-            deposits_sharing.set_shares(session, deposit, after_list)
+            _added, _removed, fresh = deposits_sharing.set_shares(session, deposit, after_list)
+            if fresh:
+                told.append((deposit, fresh))
             changed += 1
 
         session.commit()
+        # One message per find, after the commit (2.0.80).
+        for deposit, fresh in told:
+            deposits_sharing.tell_webhooks(session, deposit, fresh)
 
     parts = [f'{changed} changed']
     if skipped:
