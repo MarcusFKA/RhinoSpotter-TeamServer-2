@@ -466,7 +466,9 @@ def changes(session, commander_id, after, deleted=False):
                  .order_by(Deposit.rev)
                  .limit(PAGE))
     rows = session.scalars(statement).all()
-    hidden = deposits_util.blacklisted_systems(session)
+    # A commander whose name has `gets_blacklisted` downloads blacklisted systems too (2.0.80,
+    # upstream 2.2.0); for everyone else the list keeps them out.
+    hidden = deposits_sharing.blacklisted_for_me(session, commander_id)
 
     # A share carries the news even when the deposit's own rev is old: taken away, it is "deleted"
     # for the commander who had it (the deposit itself is not deleted); given, it is listed again.

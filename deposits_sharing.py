@@ -60,6 +60,17 @@ def names_of(session, account_id):
     return list(session.scalars(statement).all())
 
 
+def blacklisted_for_me(session, commander_id):
+    """Ids of the systems on the blacklist whose deposits commander_id does NOT download
+    (2.0.80, upstream 2.2.0): a commander whose name has `gets_blacklisted` ticked gets them
+    like any other find. Off for everyone by default."""
+    row = session.get(deposits_orm.Commander, commander_id)
+    if row is not None and row.gets_blacklisted:
+        return set()
+
+    return deposits_util.blacklisted_systems(session)
+
+
 def visible_condition(commander_id):
     """SQLAlchemy condition: the deposit is visible to commander_id (deleted excluded)."""
     Deposit = deposits_orm.Deposit

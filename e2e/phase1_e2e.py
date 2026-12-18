@@ -20,6 +20,7 @@ Argon2id, with a hash of the older scrypt scheme still working and rewritten on 
 import http.cookiejar
 import json
 import os
+import pathlib
 import re
 import sys
 import urllib.error
@@ -241,6 +242,7 @@ def main():
     # --- 14/15) the profile makes itself a new access key
     check(14, 'action="/me/key"' in profile, 'the profile offers a new access key')
     status, page = call(commander, '/me/key', {'csrf': token(profile), 'commander': 'CMDR Neu'})
+    # 2.0.80: the key is shown once, the db keeps only its hash - this page is the only copy.
     new_key = re.search(r'<code>([0-9a-f]{64})</code>', page)
     check(15, status == 200 and new_key, 'the account makes itself a new key')
 

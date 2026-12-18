@@ -967,8 +967,9 @@ def _commander_card(c, spotted, now, login, link_end, here_only):
     key = ''
     key_link = ''
     if main or not is_admin:
-        key = (f'key <code>{_e(c.access_key[:4])}...</code> <form class="inline" method="post" '
-               f'action="/commanders/{c.id}/key"><button class="link">show</button></form> · ')
+        # 2.0.80 (upstream 2.2.0): a key is not shown any more, not even in part - a lost one is
+        # replaced. The card offers the replacement.
+        key = ''
         key_link = (f'<form method="post" action="/commanders/{c.id}/key">'
                     f'<button>New key...</button></form>')
 
@@ -1638,16 +1639,17 @@ def commanders_page(request: fastapi.Request, role: str = ''):
     return _crew_page(here_only, _invite_box(here_only), role)
 
 
-def _hand_over(request, session, commander, note=''):
-    """Box with the new commander's access key, shown once (2.0.66 - the one-time link is gone).
-    The caller commits."""
+def _hand_over(request, session, commander, note='', key=None):
+    """Box with a new access key, shown once (2.0.66 - the one-time link is gone). Since 2.0.80
+    the key is not stored, only its hash, so this box is the only place it appears. The caller
+    makes the key (deposits_util.set_access_key) and commits."""
     name = _e(commander.name)
     another = '<p><a href="/commanders">Invite another</a></p></section>'
     where = (f' The server URL goes in as {_e(TEAM_URL)}.' if TEAM_URL else '')
 
     return f"""<section class="box hot"><h2>Access key of {name}</h2>{note}
 <p>Send it to them privately; it goes into RhinoSpotter's Settings, Access Key.{where}</p>
-{_copy(commander.access_key)}
+{_copy(key or '')}
 <p class="dim">Shown only now: the database keeps a hash of it, not the key. Lost: make a new one
 on the commander's card.</p>{another}"""
 
@@ -1694,7 +1696,10 @@ async def add_commander(request: fastapi.Request):
             error = f'{name} exists already.'
             return _crew_page(here_only, _invite_box(here_only, name, error))
 
-        box = _hand_over(request, session, commander, note)
+        # 2.0.80: the key is shown once and never again (upstream 2.2.0). The database keeps a
+        # hash of it, so this page is the only copy - until the card's "New key" replaces it.
+        box = _hand_over(request, session, commander, note,
+                         key=deposits_util.set_access_key(session, commander))
         session.commit()
 
     _log(f'commander {name!r} added{", upload only for now" if until else ""}')
@@ -1748,40 +1753,30 @@ def show_key(request: fastapi.Request, commander_id: int):
         commander = _live_commander(session, commander_id)
         _may_change(commander)
 
-    # Always the key itself (2.0.66): the one-time link is gone, so there is no "open it there"
-    # detour any more - whoever may change a commander may see its key.
-    _log(f'access key of commander {commander.name!r} shown')
+    # 2.0.80 (upstream 2.2.0): no key is shown any more, not even in part. A key that is lost or
+    # was seen by someone else is replaced; this page only asks before that.
     name = _e(commander.name)
-    title = f'Key of {commander.name}'
-    shown = (f"<p>Send it to {name} privately; it goes into RhinoSpotter's Settings, "
-             f'Access Key:</p>{_copy(commander.access_key)}')
 
-    return _page(title, f"""{shown}
-<p>Key lost, or seen by someone else? Make a new one.</p>
-<details class="del"><summary>New key...</summary>
-<form method="post" action="/commanders/{commander_id}/new-key">
-<input type="hidden" name="old" value="{commander.access_key[:8]}">
+    return _page(f'New key for {commander.name}', f"""<p>Keys are not shown: the database
+keeps a hash of a key, not the key itself. A lost key is replaced.</p>
 <p class="warn">The key {name} has now stops working at once. They upload and receive nothing
 until the new one is in their RhinoSpotter.</p>
-<button class="danger">Replace the key</button></form></details>
+<form method="post" action="/commanders/{commander_id}/new-key">
+<button class="danger">Replace the key</button></form>
 <p><a href="/commanders">Back to the commanders</a></p>""", '/commanders')
 
 
-# `old`: start of the key to replace. A double click or a reload of the answer page changes nothing.
+# One POST replaces the key. A double click makes a second key, and the first one is then the
+# lost one - the page shows only the newest (2.0.80).
 @app.post('/commanders/{commander_id}/new-key')
 async def new_key(request: fastapi.Request, commander_id: int):
-    old = request.state.form.get('old', '')
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         commander = _live_commander(session, commander_id)
         _may_change(commander)
 
-        if commander.access_key[:8] != old:
-            return _page('No new key made', """
-<p>This key was replaced already. The commander's card has a button for another one.</p>
-<p><a href="/commanders">Back to the commanders</a></p>""", '/commanders')
-
-        deposits_util.new_key(session, commander)
-        box = _hand_over(request, session, commander, '<p>The old key no longer works.</p>')
+        key = deposits_util.set_access_key(session, commander)
+        box = _hand_over(request, session, commander,
+                         '<p>The old key no longer works.</p>', key=key)
         session.commit()
 
     here_only = _here_only(request)
@@ -2057,9 +2052,10 @@ async def new_account(request: fastapi.Request):
         session.flush()
 
         role = deposits_util.lookup(session, deposits_orm.Role, 'user')
-        commander = deposits_orm.Commander(name=name, access_key=secrets.token_hex(32),
-                                           active=True, role=role, account_id=account.id,
-                                           is_main=True)
+        commander = deposits_orm.Commander(
+            name=name, access_key=deposits_util.access_key_hash(deposits_util.new_access_key()),
+            active=True, role=role, account_id=account.id, is_main=True,
+            added_time=datetime.datetime.now())
         session.add(commander)
         session.flush()
 
@@ -3235,8 +3231,8 @@ async def my_key_new(request: fastapi.Request):
             return _page('My profile', '<p class="bad">That is not one of your names.</p>',
                          '/me', admin=False)
 
-        row.access_key = secrets.token_hex(32)
-        key = row.access_key
+        # 2.0.80: only the hash goes into the db; the key is shown on this one page.
+        key = deposits_util.set_access_key(session, row)
         deposits_util.audit(session, 'key.new', account_id=account.id, actor=account.name,
                             subject=row.name, commander_id=row.id,
                             client=deposits_login.address(request))
@@ -3275,8 +3271,10 @@ async def my_key_show(request: fastapi.Request):
             return _page('My profile', '<p class="bad">That is not one of your names.</p>',
                          '/me', admin=False)
 
-        key = row.access_key
-        deposits_util.audit(session, 'key.show',
+        # 2.0.80 (upstream 2.2.0): the key is not shown any more, not even in part - it is made
+        # anew. The database keeps only the hash, so there is nothing to show.
+        key = deposits_util.set_access_key(session, row)
+        deposits_util.audit(session, 'key.new',
                             account_id=account.id if account is not None else None,
                             actor=account.name if account is not None
                             else deposits_orm.ACCOUNT_SYSTEM[1],
@@ -3287,7 +3285,8 @@ async def my_key_show(request: fastapi.Request):
     return _page('My profile', (
         f'<section class="box"><h2>Access key of {_e(commander.strip())}</h2>'
         f'<p class="key"><code>{_e(key)}</code></p>'
-        f'<p class="dim">This is in the audit log now.</p>'
+        f'<p class="dim">Shown only now: the database keeps a hash of it, not the key. '
+        f'The old key stopped working.</p>'
         f'<p><a class="button" href="/me">Back</a></p></section>'), '/me', admin=False)
 
 

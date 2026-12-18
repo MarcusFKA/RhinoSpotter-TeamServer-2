@@ -309,6 +309,9 @@ def add_commander(session, name, role='user', trial_until=None):
     Raises ValueError when the name exists and is not deleted, or `role` is not in ROLES."""
     old = lookup(session, deposits_orm.Commander, name)
     role = lookup(session, deposits_orm.Role, role)
+    # added_time (2.0.80, upstream 2.2.0): the admin page shows when a name was added. NULL for
+    # the names that were there before; a name deleted and added again gets the new date.
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 
     if role is None:
         raise ValueError(f'role not one of {", ".join(deposits_orm.ROLES)}')
@@ -317,15 +320,17 @@ def add_commander(session, name, role='user', trial_until=None):
         raise ValueError(f'commander "{name}" exists')
 
     if old is not None:
-        old.access_key = secrets.token_hex(32)
+        old.access_key = access_key_hash(new_access_key())
         old.active = True
         old.role = role
         old.deleted_time = None
         old.trial_until = trial_until
+        old.added_time = now
         return old
 
-    commander = deposits_orm.Commander(name=name, access_key=secrets.token_hex(32), active=True,
-                                       role=role, trial_until=trial_until)
+    commander = deposits_orm.Commander(name=name, access_key=access_key_hash(new_access_key()),
+                                       active=True, role=role, trial_until=trial_until,
+                                       added_time=now)
     session.add(commander)
     session.flush()
 
@@ -361,7 +366,7 @@ KEY_LINK_H = 24
 def new_key(session, commander):
     """Replace the access key; the old key, the upload token made with it and an unused key link
     end at once."""
-    commander.access_key = secrets.token_hex(32)
+    commander.access_key = access_key_hash(new_access_key())
 
     UploadToken = deposits_orm.UploadToken
     statement = sa.delete(UploadToken).where(UploadToken.commander_id == commander.id)
@@ -433,6 +438,29 @@ def delete_commander(session, commander, now):
                     .where(deposits_orm.UploadToken.commander_id == commander.id))
 
 
+KEY_PREFIX = 'sha256:'          # marks a hashed access key; the plain keys of older names have none
+
+
+def access_key_hash(key):
+    """What the db keeps of a new key (2.0.80): 'sha256:' and the hash, never the key itself."""
+    return KEY_PREFIX + hashlib.sha256((key or '').encode()).hexdigest()
+
+
+def new_access_key():
+    """A fresh key: 64 hex characters, 256 bit."""
+    return secrets.token_hex(32)
+
+
+def set_access_key(session, commander):
+    """Give a commander a new key and store only its hash -> the key, for the one page that
+    shows it. The caller commits. An old plain key stops working at once."""
+    key = new_access_key()
+    commander.access_key = access_key_hash(key)
+    session.flush()
+
+    return key
+
+
 def authenticate(session, key, now):
     """(commander, token row or None) for an active commander's upload token or access key;
     (None, None) otherwise. The access key keeps working: plugins before 8.0.0 send nothing
@@ -448,7 +476,11 @@ def authenticate(session, key, now):
     if token is not None and token.expires > now and token.commander.active:
         return token.commander, token
 
-    statement = sa.select(Commander).where(Commander.access_key == key)
+    # Since 2.0.80 a key is stored as its SHA-256 (upstream 2.2.0); the keys of older names are
+    # still plain and keep working until a new key replaces them.
+    hashed = access_key_hash(key)
+    statement = sa.select(Commander).where(sa.or_(Commander.access_key == key,
+                                                  Commander.access_key == hashed))
     commander = session.scalars(statement).one_or_none()
 
     if commander is not None and commander.active:

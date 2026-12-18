@@ -364,8 +364,21 @@ def add(name, role='user'):
         except ValueError as exc:
             sys.exit(str(exc))
 
+        # 2.0.80: the db keeps a hash; this line is the only copy of the key.
+        key = deposits_util.set_access_key(session, commander)
         session.commit()
-        print(f'{commander.name}: {commander.access_key}')
+        print(f'{commander.name}: {key}')
+
+
+def _new_key(commander):
+    """A key for a name that was just added (2.0.80: the db keeps only a hash, so the key is
+    made once and printed here) -> the key."""
+    with deposits_orm.SessionFactory() as session:
+        row = session.get(deposits_orm.Commander, commander.id)
+        key = deposits_util.set_access_key(session, row)
+        session.commit()
+
+    return key
 
 
 def _commander_line(commander, now):
@@ -511,7 +524,7 @@ def import_file(path, check=False):
         if check:
             print(f'Would add {commander.name}')
         else:
-            print(f'Added {commander.name}: {commander.access_key}')
+            print(f'Added {commander.name}: {_new_key(commander)}')
 
     for name, state in inactive.items():
         print(f'Note: {name} is {state}; their deposits are stored under that name')

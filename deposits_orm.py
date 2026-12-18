@@ -175,6 +175,11 @@ class Commander(Declarative_Base):
     # One name per account is the main one: it gets the account's profile, the key and the login.
     is_main:        Mapped[bool] = mapped_column(Boolean, nullable=True)
 
+    # When the admin added the name (2.0.80, upstream 2.2.0); NULL for the ones from before.
+    added_time:     Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+    # This name also downloads deposits in blacklisted systems (upstream 2.2.0). Off by default.
+    gets_blacklisted: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+
     def __repr__(self):
         return f'<{self.__class__.__name__} "{self.name}">'
 
@@ -533,7 +538,7 @@ class Setting(Declarative_Base):
 
 # Release that last changed the schema: setting 'db_version', written by create_tables() and
 # upgrade. A db without it is from before 1.5.0.
-DB_VERSION = '2.0.14'
+DB_VERSION = '2.0.15'
 
 # Rigs a spot holds at most (RhinoSpotter's MAX_RIGS). A stored row above it is capped by
 # `upgrade`, and the server does not start until then (2.1.3).
@@ -575,7 +580,9 @@ ADDED_COLUMNS = (('body', 'planet_class', 'VARCHAR(60)'),
                  ('body', 'ground', 'VARCHAR(40)'),
                  ('body', 'locations', 'INTEGER'),
                  ('body', 'gravity', 'FLOAT'),
-                 ('body', 'distance', 'FLOAT'))
+                 ('body', 'distance', 'FLOAT'),
+                 ('commander', 'added_time', 'DATETIME'),
+                 ('commander', 'gets_blacklisted', 'BOOLEAN'))
 
 # 1.5.0 (#12, #13): (table, column) moved to role / terrain / system.address.
 # upgrade() copies and drops them.
