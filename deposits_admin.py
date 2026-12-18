@@ -3000,10 +3000,11 @@ def my_profile(request: fastapi.Request, done: str = '', error: str = ''):
     rows = ''.join(
         f'<tr><td class="mono">{_e(c.name)}</td>'
         f'<td class="dim">{_e(c.role.name)}{" · main name" if c.is_main else ""}</td>'
-        f'<td><form method="post" action="/me/key/show" class="inline">'
+        # 2.0.80: no key is shown any more (only its hash is kept) - a lost one is replaced.
+        f'<td><form method="post" action="/me/key" class="inline">'
         f'<input type="hidden" name="csrf" value="{_e(deposits_login.csrf_of(request))}">'
         f'<input type="hidden" name="commander" value="{_e(c.name)}">'
-        f'<button class="ghost">Show the key</button></form></td></tr>'
+        f'<button class="ghost">New key...</button></form></td></tr>'
         for c in names)
 
     rename = ''.join(
@@ -3271,10 +3272,9 @@ async def my_key_show(request: fastapi.Request):
             return _page('My profile', '<p class="bad">That is not one of your names.</p>',
                          '/me', admin=False)
 
-        # 2.0.80 (upstream 2.2.0): the key is not shown any more, not even in part - it is made
-        # anew. The database keeps only the hash, so there is nothing to show.
-        key = deposits_util.set_access_key(session, row)
-        deposits_util.audit(session, 'key.new',
+        # 2.0.80 (upstream 2.2.0): the key is not shown any more, not even in part - the profile
+        # makes a new one instead. This page only points at that button.
+        deposits_util.audit(session, 'key.show',
                             account_id=account.id if account is not None else None,
                             actor=account.name if account is not None
                             else deposits_orm.ACCOUNT_SYSTEM[1],
@@ -3282,12 +3282,12 @@ async def my_key_show(request: fastapi.Request):
                             client=deposits_login.address(request))
         session.commit()
 
-    return _page('My profile', (
+    return _page('Access key', (
         f'<section class="box"><h2>Access key of {_e(commander.strip())}</h2>'
-        f'<p class="key"><code>{_e(key)}</code></p>'
-        f'<p class="dim">Shown only now: the database keeps a hash of it, not the key. '
-        f'The old key stopped working.</p>'
-        f'<p><a class="button" href="/me">Back</a></p></section>'), '/me', admin=False)
+        f'<p>Keys are not shown: the database keeps a hash of a key, not the key itself. '
+        f'A lost key is replaced.</p>'
+        f'<p><a class="button" href="/me">Back to the profile</a></p></section>'),
+        '/me', admin=False)
 
 
 @app.get('/me/password')

@@ -1,3 +1,32 @@
+## 2.0.80
+
+- **A shared find is announced where it is shared.** Until now a webhook only heard of a find
+  when it arrived already shared - but the plugin stores every find **private** and shares it
+  afterwards, so a group's webhook never said a word about it.
+  - `deposits_sharing.set_shares()` now returns what it changed, and the new
+    `deposits_sharing.tell_webhooks()` sends the group's and the team's `on_new` message after
+    the commit - in the admin UI for every way of sharing (one find, the basket, all at once).
+  - A find that **turns depleted** in the upload is announced too (its owner's groups with
+    `on_depleted` on); before, that message never left.
+  - `deposits_server.store()` answers `(state, marked)` so the caller knows the mark was new.
+  - Nothing is sent twice: a find that arrives shared is still announced by `store()`, and
+    `apply_default()` keeps quiet because `store()` has already spoken.
+  - The sharing module stays free of Discord: the import sits inside the function.
+
+- **Taken over from upstream 2.2.0 (plugin 8.2.4):**
+  - **An access key is stored as a hash only.** The database keeps `sha256:` and the SHA-256 of
+    the key; the key itself exists on the one page that makes it. A key is therefore **never
+    shown again** - the profile's "Show the key" became "New key...", and a lost key is
+    replaced (the old one stops working at once). Keys of older names are still plain and keep
+    working until a new one replaces them. `key.show` stays in the audit log's list of actions
+    for the entries of the old releases.
+  - **`commander.gets_blacklisted`**: a name can be exempted from the blacklist (default off);
+    `deposits_sharing.blacklisted_for_me()` is what `changes()` now asks.
+  - **`commander.added_time`**: when a name was added, for the admin list.
+  - **db 2.0.15**: those two `commander` columns.
+  - `e2e/phase1_e2e.py` follows: checks 14/15, 22, 43/44 and 48 ask for a **new** key instead of
+    reading one off a page, and check 15 also proves the db holds only the hash.
+
 ## 2.0.79
 
 - **The "new" picture shows again.** `/new.gif` (and the favicon) were behind the session check:

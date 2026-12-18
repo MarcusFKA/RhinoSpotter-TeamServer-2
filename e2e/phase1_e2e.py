@@ -21,6 +21,7 @@ import http.cookiejar
 import json
 import os
 import pathlib
+import sqlite3
 import re
 import sys
 import urllib.error
@@ -242,9 +243,19 @@ def main():
     # --- 14/15) the profile makes itself a new access key
     check(14, 'action="/me/key"' in profile, 'the profile offers a new access key')
     status, page = call(commander, '/me/key', {'csrf': token(profile), 'commander': 'CMDR Neu'})
-    # 2.0.80: the key is shown once, the db keeps only its hash - this page is the only copy.
+    # 2.0.80 (upstream 2.2.0): a key is never shown again, only made anew - the answer is the one
+    # page that carries it, and the db keeps nothing but its hash.
     new_key = re.search(r'<code>([0-9a-f]{64})</code>', page)
-    check(15, status == 200 and new_key, 'the account makes itself a new key')
+    # module-level `sqlite3`, not the local `import sqlite3` further down in main()
+    _db = __import__('sqlite3').connect(os.environ['DEPOSITS_DB'])
+    # The name was renamed earlier in this run (that is check 1's point): 'CMDR Neu'.
+    stored = _db.execute('SELECT access_key FROM commander WHERE name = ?',
+                         ('CMDR Neu',)).fetchone()[0]
+    _db.close()
+    check(15, status == 200 and new_key and stored.startswith('sha256:')
+          and new_key.group(1) not in stored,
+          f'the account makes itself a new key, and the db keeps only its hash '
+          f'[{status}, key={bool(new_key)}, stored={stored[:14]}]')
 
     # --- 16/17/21) password change: the new one works, other sessions end, this one stays
     _, other_device = client()
@@ -352,19 +363,20 @@ def main():
     check(42, bool(admin_line) and admin_line.group(1) == '--' and 'admin' in admin_line.group(2),
           f'the admin login is named as such [{admin_line.groups() if admin_line else "no line"}]')
 
-    # --- 43/44) the profile shows the whole key to its owner, and the audit log knows
+    # --- 43/44) since 2.0.80 (upstream 2.2.0) a key is never shown, only replaced: the profile's
+    # button makes a new one, and that key uploads
     status, profile = call(commander, '/me')
-    shown = re.search(r'action="/me/key/show"', profile or '')
-    check(43, bool(shown) and 'Show the key' in profile,
-          'the profile offers "Show the key" for its own name')
-    status, key_page = call(commander, '/me/key/show',
+    offered = re.search(r'action="/me/key"', profile or '')
+    check(43, bool(offered) and 'New key' in profile,
+          'the profile offers a new key for its own name, not the old one')
+    status, key_page = call(commander, '/me/key',
                             {'csrf': token(profile), 'commander': 'CMDR Neu'})
     shown_key = re.search(r'<code>([0-9a-f]{64})</code>', key_page or '')
     uploads = submit({'access_key': shown_key.group(1) if shown_key else 'x',
                       'deposits': []})[0]
-    status, audit_body = call(admin_op, '/audit?action=key.show')
+    status, audit_body = call(admin_op, '/audit?action=key.new')
     check(44, status == 200 and bool(shown_key) and uploads == 200 and 'CMDR Neu' in audit_body,
-          f'the shown key is the real one (it uploads) and the view is in the audit log '
+          f'the new key uploads and the change is in the audit log '
           f'[key={bool(shown_key)} upload={uploads}]')
 
     # a name that is not the account's is refused: the admin login (account 0) owns other names,
@@ -454,13 +466,13 @@ def main():
           f'new={"CMDR Neu Name" in (back or "")}, '
           f'old={"CMDR Neu<" in (back or "").replace("CMDR Neu Name", "")}]')
 
-    # the key is the same key (it still uploads) and the deposits stayed with the name
-    shown_key = re.search(r'<code>([0-9a-f]{64})</code>',
-                          call(commander, '/me/key/show',
-                               {'csrf': token(back), 'commander': 'CMDR Neu Name'})[1])
+    # the renamed name keeps its key (it still uploads) and the deposits stay with it
+    _renamed = re.search(r'<code>([0-9a-f]{64})</code>',
+                         call(commander, '/me/key',
+                              {'csrf': token(back), 'commander': 'CMDR Neu Name'})[1])
     status, audit_body = call(admin_op, '/audit?action=commander.rename')
-    check(48, bool(shown_key) and 'CMDR Neu Name' in audit_body
-          and submit({'access_key': shown_key.group(1), 'deposits': []})[0] == 200,
+    check(48, bool(_renamed) and 'CMDR Neu Name' in audit_body
+          and submit({'access_key': _renamed.group(1), 'deposits': []})[0] == 200,
           'the key and the deposits stay after the rename, and the audit log says so')
 
     # The rename stays for the rest of the run: the commander name is "CMDR Neu Name" from here
@@ -583,7 +595,16 @@ def main():
           f'{(page or "")[:120]!r}]')
 
     # --- 22) the new key works for the upload, an unknown one does not
-    status, _ = submit({'access_key': new_key.group(1), 'deposits': []})
+    # 2.0.80: a key is never shown again, only replaced (upstream 2.2.0) - so every "new key"
+    # leaves the previous one dead, and the one that counts is the newest. It is made here, as a
+    # commander does when the key is lost. The form wants the NAME (renamed by check 1), not the
+    # login: the login name "CMDR Neu" is no longer a commander.
+    call(commander, '/login', {'name': 'CMDR Neu Name', 'password': 'Mein eigenes Passwort 1'})
+    _, _me_page = call(commander, '/me')
+    _, _key_page = call(commander, '/me/key',
+                        {'csrf': token(_me_page), 'commander': 'CMDR Neu Name'})
+    _newest = re.search(r'<code>([0-9a-f]{64})</code>', _key_page or '')
+    status, _ = submit({'access_key': _newest.group(1) if _newest else 'x', 'deposits': []})
     status2, _ = submit({'access_key': '0' * 64, 'deposits': []})
     check(22, status == 200 and status2 == 401,
           f'the new key uploads ({status}), an unknown key is refused ({status2})')
