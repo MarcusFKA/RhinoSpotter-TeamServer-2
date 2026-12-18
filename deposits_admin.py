@@ -712,11 +712,14 @@ def _nav(admin=True):
     if not admin:
         return _marked_off(NAV_COMMANDER)
 
-    # The control room's link stays in the side bar even where its page is not for this login
-    # (2.0.68): _page points it at "/", and the start page sends the visitor on to where it
-    # belongs - so the first link never vanishes from under the cursor.
+    # Every entry stands or falls with its own rule - the control room's included: it belongs
+    # to the main login alone (the user's decision 2026-12-17). Until 2.0.82 this line let
+    # '/home' through for everyone ("so the first link never vanishes from under the cursor"),
+    # and _page's regex meant to remove it again - it never matched, because the nav prints
+    # `class=on` unquoted and the pattern wanted a quote after the href. So a commander with
+    # role admin kept the link all along.
     links = tuple((href, label) for href, label in NAV
-                  if href == '/home' or _allowed(NAV_NEEDS.get(href, NEEDS_ADMIN)))
+                  if _allowed(NAV_NEEDS.get(href, NEEDS_ADMIN)))
 
     return _marked_off(links)
 
@@ -811,14 +814,10 @@ def _page(title, body, here='', admin=None, message='', status_code=200):
     if admin is None:
         admin = _allowed(NEEDS_ADMIN)
 
+    # The list itself decides by the login's rights (_nav), so no entry has to be removed here:
+    # the control room's link and the Backups link are the main login's alone.
     links = ''.join(f'<a href="{href}"{" class=on" if href == here else ""}>{label}</a>'
                     for href, label in _nav(admin))
-    # The control room belongs to the main login alone - the user's decision on 2026-12-17
-    # ("alle Admins sollen den Link verlieren"). A commander with role admin keeps every other
-    # admin page; "/" still leads him to his own deposits, it is just not a menu entry. (Until
-    # 2.0.74 the entry pointed at "/" for him, which sent him through the start page each time.)
-    if _admin.get(None) != '':
-        links = re.sub(r'<a href="/home"(?:#backups)?"[^>]*>[^<]*</a>', '', links)
     who = _who_box()
     if not message:
         message = _pending_message()

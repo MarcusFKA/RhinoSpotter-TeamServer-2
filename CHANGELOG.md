@@ -1,3 +1,25 @@
+## 2.0.82
+
+- **A commander with role admin loses the control room link - for real this time.** The decision
+  was made on 2026-12-17 ("alle Admins sollen den Link verlieren"), 2.0.75 tried to carry it out
+  and 2.0.74 before it; the link stayed. The cause was two rules fighting each other:
+  - `_nav()` let `/home` through for **every** admin ("so the first link never vanishes from
+    under the cursor"), and `_page()` was supposed to cut the link out again with
+    `re.sub(r'<a href="/home"(?:#backups)?"[^>]*>[^<]*</a>', '', links)`. That pattern wants a
+    quote after the href, but the nav writes `class=on` **without** quotes - so it never matched
+    and the link stayed in every admin's side bar.
+  - Now there is one rule instead of two: `_nav()` keeps an entry only where the login passes
+    its own rule, and `'/home'` and `'/home#backups'` carry `NEEDS_MAIN`. The regex in `_page()`
+    is gone. The main login keeps both entries; a commander with role admin keeps every other
+    admin page (Commanders, Accounts, Groups, Deposits, Requests, Invitations, Audit log) and has
+    neither the control room nor Backups in its side bar.
+  - **The page itself was never open to them:** `/home` answers 403 for a commander, and the
+    control room is where a database is uploaded and the backups are managed.
+
+- `e2e/phase1_e2e.py` check **46b** proves it: the run makes its commander an admin and looks at
+  the side bar of `/deposits` and `/home` - the admin menu without the control room. Check 37
+  accepts the admin's deposits page as well, since that commander is an admin by then.
+
 ## 2.0.81
 
 - **One device per token: a second machine no longer ends the first one's.**

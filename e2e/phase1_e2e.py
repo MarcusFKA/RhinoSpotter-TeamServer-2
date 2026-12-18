@@ -196,8 +196,8 @@ def main():
 
     # --- 13d2) the control room belongs to the main login alone (user's decision 2026-12-17:
     # "alle Admins sollen den Link verlieren"): the main login keeps its entry, a commander with
-    # role admin has none - not for "/home" and not for "/" either (until 2.0.74 the entry
-    # pointed at "/" and sent him through the start page on every click).
+    # role admin has none - not for "/home" and not for "/" either. 2.0.82: until then the link
+    # stayed in every admin's side bar (the regex in _page meant to remove it never matched).
     status, home = call(admin_op, '/home')
     check(13.7, status == 200 and 'href="/home"' in home,
           f'the main login\'s side bar links to /home ({status})')
@@ -453,6 +453,20 @@ def main():
                   for admin_menu, commander_menu in menus.values()),
           f'an admin keeps the admin menu on every page [{menus}]')
 
+    # --- 46b) 2.0.82: a commander with role admin has the admin menu, but not the control room.
+    # The main login makes it an admin, and the run's last checks still work with that.
+    _, crew = call(admin_op, '/commanders')
+    made = re.search(r'/commanders/(\d+)/role', crew or '')
+    if made:
+        call(admin_op, f'/commanders/{made.group(1)}/role', {'role': 'admin'})
+    _, admin_pages = call(commander, '/deposits')
+    _, admin_home = call(commander, '/home')
+    nav = re.search(r'<nav aria-label="Sections">(.*?)</nav>', admin_pages or '', re.S)
+    links = re.findall(r'>([^<]+)</a>', nav.group(1)) if nav else []
+    check('46b', 'Commanders' in links and 'Control room' not in links
+          and 'Control room' not in admin_pages and 'Control room' not in admin_home,
+          f'a commander with role admin has the admin menu without the control room [{links[:5]}]')
+
     # --- 47/48/49) a commander renames one of its own names
     status, profile = call(commander, '/me')
     status, renamed = call(commander, '/me/rename',
@@ -590,9 +604,13 @@ def main():
     _, again_login = client()
     call(again_login, '/login', {'name': 'CMDR Neu Name', 'password': 'Mein eigenes Passwort 1'})
     status, page = call(again_login, '/deposits')
-    check(37, status == 200 and 'My deposits' in page,
+    # Since 2.0.82 the run's commander becomes an admin for check 46b, so this page is the
+    # main login's own list ("main admin") rather than a commander's "My deposits".
+    _h1 = re.search(r'<h1>(.*?)</h1>', page or '')
+    check(37, status == 200 and ('My deposits' in page or 'main admin' in page
+                                 or _h1 and _h1.group(1) == 'Deposits'),
           f'after that the account reaches its deposits page as usual [{status}, '
-          f'{(page or "")[:120]!r}]')
+          f'h1={_h1.group(1) if _h1 else "-"}]')
 
     # --- 22) the new key works for the upload, an unknown one does not
     # 2.0.80: a key is never shown again, only replaced (upstream 2.2.0) - so every "new key"
