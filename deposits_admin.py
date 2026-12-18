@@ -576,6 +576,12 @@ async def guard(request, call_next):
     elif upload:
         async with _upload_slot:
             response = await call_next(request)
+    elif who is not None and not _page_allowed(path):
+        # The page's own rule (PAGE_NEEDS): the side bar never offered a way here, and now the
+        # page says the same. The main login and a commander with role admin keep their pages;
+        # a plain commander is kept off the admin ones, a commander with role admin off the
+        # main login's.
+        response = _not_allowed(who)
     elif who is not None or path in ('/login', '/login/code', '/join', '/discord/login',
                                      '/discord/callback', '/discord/start', '/'):
         # A password an admin set for the account has to be replaced first: only the password
@@ -681,6 +687,40 @@ NAV_NEEDS = {'/home': NEEDS_MAIN, '/maintenance': NEEDS_MAIN,
              '/requests': NEEDS_ADMIN, '/invitations': NEEDS_ADMIN, '/home#backups': NEEDS_MAIN,
              '/audit': NEEDS_ADMIN, '/blacklist': NEEDS_MAIN, '/discord': NEEDS_MAIN,
              '/me': NEEDS_ANY}
+
+
+# Which rule each page asks for itself. The side bar has always filtered by these rules
+# (_nav/NAV_NEEDS); the pages did not - until 2.0.83 a commander with role admin opened every
+# page that was not explicitly locked (the groups page, the commanders page, the audit log).
+# A route that is not listed here is a page for every login (the start page, /me, the profile's
+# own pages); an admin page has to be listed.
+PAGE_NEEDS = {
+    '/home': NEEDS_MAIN, '/home/backups': NEEDS_MAIN, '/home/restore': NEEDS_MAIN,
+    '/maintenance': NEEDS_MAIN,
+    '/blacklist': NEEDS_MAIN,
+    # /discord/start, /discord/link and /discord/login belong to a member's own way in (2.0.83):
+    # they ask their own questions and have never needed an admin role. /discord itself (the
+    # server's settings) stays the main login's.
+    '/discord': NEEDS_MAIN, '/discord/login': NEEDS_ANY, '/discord/start': NEEDS_ANY,
+    '/discord/link': NEEDS_ANY,
+    '/commanders': NEEDS_ADMIN, '/accounts': NEEDS_ADMIN, '/requests': NEEDS_ADMIN,
+    '/invitations': NEEDS_ADMIN, '/audit': NEEDS_ADMIN,
+    # A group is an audience and its owner adds Discord webhooks for it: every login may make
+    # and run groups of its own names (2.0.83, the user's wish) - the page shows only those.
+    '/groups': NEEDS_ANY,
+    '/deposits': NEEDS_SPOTTER,
+    '/groups/webhooks': NEEDS_COMMANDER,
+}
+
+
+def _page_allowed(path):
+    """Whether the login of this request may open `path` (PAGE_NEEDS, longest prefix first, so
+    /groups/webhooks is not judged by /groups)."""
+    for prefix in sorted(PAGE_NEEDS, key=len, reverse=True):
+        if path == prefix or path.startswith(prefix + '/'):
+            return _allowed(PAGE_NEEDS[prefix])
+
+    return True
 
 
 def _allowed(need):
@@ -929,7 +969,7 @@ def _login_state(login, now):
     return f'account {login.name} · {"password set" if login.password_hash else "no password yet"}'
 
 
-def _commander_card(c, spotted, now, login, link_end, here_only, devices=()):
+def _commander_card(c, spotted, now, login, link_end, here_only, devices=(), own=False):
     """One commander card on the commanders page: badge, role, actions. `link_end`: end of a key
     link nobody opened yet, or None. `here_only`: admin page open on this PC only (_hand_over).
     `devices`: the commander's upload tokens, one per plugin (2.0.81)."""
@@ -956,6 +996,9 @@ def _commander_card(c, spotted, now, login, link_end, here_only, devices=()):
         allow = (f'<form method="post" action="/commanders/{c.id}/trial">'
                  f'<button class="ghost">Allow download now</button></form>')
 
+    # `own` (2.0.83): this name belongs to the login looking at the page. An invited admin sees
+    # its own cards (that is where its key and its devices are), but changes nothing on them -
+    # roles, keys and the delete stay with the main login.
     is_admin = c.role.name == 'admin'
     other_role = 'user' if is_admin else 'admin'
     role_button = 'Make user' if is_admin else 'Make admin'
@@ -974,7 +1017,9 @@ def _commander_card(c, spotted, now, login, link_end, here_only, devices=()):
     change = ''
     key = ''
     key_link = ''
-    if main or not is_admin:
+    if own:
+        pass
+    elif main or not is_admin:
         # 2.0.80 (upstream 2.2.0): a key is not shown any more, not even in part - a lost one is
         # replaced. The card offers the replacement.
         key = ''
@@ -1669,9 +1714,13 @@ def _invite_box(here_only, name='', error=''):
 
 
 def _crew_page(here_only, box, role=''):
-    """The commanders page with `box` on top of the list."""
+    """The commanders page with `box` on top of the list. An invited admin gets its own names
+    only (2.0.83); the main login gets every name."""
     with deposits_orm.SessionFactory() as session:
         commanders, gone, spotted = _crew(session)
+        if not _is_main():
+            own = {c.id for c in _own_names()}
+            commanders = [c for c in commanders if c.id in own]
         accounts = {a.id: a for a in session.scalars(sa.select(deposits_orm.Account))}
         logins = {c.id: accounts.get(c.account_id) for c in commanders}
         links = {}      # no one-time links any more (2.0.66); the cards show the key instead
@@ -1684,8 +1733,10 @@ def _crew_page(here_only, box, role=''):
 
     listed = [c for c in commanders
               if role in ('', c.role.name) or (role == 'waiting' and c.id in waiting)]
+    # 2.0.83: an invited admin sees its own names; the main login sees the whole server.
+    own_ids = set() if _is_main() else {c.id for c in _own_names()}
     cards = ''.join(_commander_card(c, spotted, now, logins.get(c.id), links.get(c.id), here_only,
-                                    devices.get(c.id, ()))
+                                    devices.get(c.id, ()), own=c.id in own_ids)
                     for c in listed)
     if not cards:
         none = {'admin': 'No admins yet: Make admin on a card.',
@@ -2508,10 +2559,9 @@ def groups_page(done: str = '', error: str = ''):
         for hook in session.scalars(sa.select(deposits_orm.GroupWebhook)).all():
             hooks.setdefault(hook.group_id, []).append(hook)
 
-        names = [c.name for c in session.scalars(
-            sa.select(deposits_orm.Commander)
-            .where(deposits_orm.Commander.deleted_time.is_(None))
-            .order_by(deposits_orm.Commander.name))]
+        # 2.0.83: an invited admin only makes groups of its own names - the server's other
+        # names are not its business. The main login offers every live name.
+        names = [c.name for c in _my_names(session, _ACCOUNT_ID.get(), main=_is_main())]
 
     owners = ''.join(f'<option>{_e(n)}</option>' for n in names)
     cards = ''.join(_group_card(group, rows, commanders, hooks.get(group.id, []))
@@ -2561,9 +2611,10 @@ async def add_group(request: fastapi.Request):
         commander = session.scalar(sa.select(deposits_orm.Commander)
                                    .where(deposits_orm.Commander.name == owner.strip(),
                                           deposits_orm.Commander.deleted_time.is_(None)))
-        if commander is None:
+        if commander is None or not _may_see(session, _ACCOUNT_ID.get(), owner.strip()):
             session.rollback()
-            return _page('Groups', '<p class="bad">Pick a commander as the owner.</p>', '/groups')
+            return _page('Groups', '<p class="bad">Pick one of your own names as the owner.</p>',
+                         '/groups')
 
         group.owner_id = commander.id
         session.add(deposits_orm.GroupMember(group_id=group.id, commander_id=commander.id,
@@ -3652,6 +3703,24 @@ def _share_text(targets):
     return ', '.join(parts) or 'Private'
 
 
+def _own_names():
+    """The commander names of the login of this request (its own, not the whole server's).
+    Every logged-in login has an account; the main login's is the system account "--"."""
+    with deposits_orm.SessionFactory() as session:
+        return _my_names(session, _ACCOUNT_ID.get(), main=False)
+
+
+def _may_see(session, account_id, name):
+    """Whether a name may be handed on as a group's owner by this login (2.0.83): the main login
+    every live name, everyone else only its own."""
+    if _is_main():
+        return session.scalar(sa.select(deposits_orm.Commander)
+                              .where(deposits_orm.Commander.name == name,
+                                     deposits_orm.Commander.deleted_time.is_(None))) is not None
+
+    return any(c.name == name for c in _my_names(session, account_id, main=False))
+
+
 def _my_names(session, account_id, main=False):
     """Commander rows of the account behind this login: the spots the person may share and
     delete. `main`: the main login (ADMIN_PASSWORD, account "--") - it owns every spot of the
@@ -4138,11 +4207,12 @@ def _system_block(name, deposits, back, open_all, best, hidden):
             f'{inner}</details>')
 
 
-def _find_statement(q, commander, state, since, medal):
+def _find_statement(q, commander, state, since, medal, visible=None):
     """Deposits matching `q` (system, body or material name), spotter `commander` and `state`
     ('active', 'depleted': without deleted ones; 'deleted'; '': all), from the day `since` on (date
     or None: of the Depleted mark, the delete, else the upload), newest upload first,
-    at most LIST_MAX. `medal`: a name of MEDALS, or ''."""
+    at most LIST_MAX. `medal`: a name of MEDALS, or ''. `visible`: a condition from
+    deposits_sharing.visible_condition (the main login passes None and sees everything)."""
     Deposit = deposits_orm.Deposit
 
     statement = (sa.select(Deposit)
@@ -4150,6 +4220,9 @@ def _find_statement(q, commander, state, since, medal):
                  .join(Deposit.material)
                  .outerjoin(Deposit.system)
                  .outerjoin(Deposit.commander))
+
+    if visible is not None:
+        statement = statement.where(visible)
 
     if q:
         like = f'%{q}%'
@@ -4343,7 +4416,19 @@ def find(request: fastapi.Request, q: str = '', commander: str = '', state: str 
     only_new = new == '1'
 
     with deposits_orm.SessionFactory() as session:
-        rows = session.scalars(_find_statement(q, commander, state, since, medal)).all()
+        # What this login may see at all (2.0.83). Until 2.0.82 the list was every deposit of the
+        # server: a commander with role admin saw other people's private finds and finds shared
+        # only with a group it is not in. The download (deposits_server.changes) always asked
+        # deposits_sharing.visible_condition - the page did not. The main login keeps the whole
+        # list: it owns every name on the server.
+        visible = None
+        if not _is_main():
+            mine_now = _my_names(session, request.state.account_id, main=False)
+            conditions = [deposits_sharing.visible_condition(c.id) for c in mine_now]
+            # "any of my names may see it": visible_condition reads the blacklist per name too,
+            # so the exception (gets_blacklisted) stays with the name it belongs to.
+            visible = sa.or_(*conditions) if conditions else sa.false()
+        rows = session.scalars(_find_statement(q, commander, state, since, medal, visible)).all()
         best = _best_rigs(session)
         hidden = deposits_util.blacklisted_systems(session)
 

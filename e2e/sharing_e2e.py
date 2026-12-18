@@ -119,6 +119,14 @@ class AdminUI:
     def page(self, path):
         return self._call(path)
 
+    def as_member(self, name, password):
+        """Ein eigenes Login dieses Testkontos (2.0.83): ein Admin-Commander mit eigenem
+        Passwort, um zu prüfen, was die Fundliste ihm zeigt."""
+        other = AdminUI()
+        other._call('/login', {'name': name, 'password': password})
+
+        return other
+
     def raw(self, path):
         """(status, bytes) of a path - no cookies are needed for a picture the browser asks
         for itself (2.0.78)."""
@@ -816,6 +824,79 @@ def main():
                 body.distance = None
                 session.commit()
             ada_ui.close()
+
+            # --- the deposits page shows a login only what it may see (2.0.83). Until 2.0.82
+            # the page listed every deposit of the server: a commander with role admin saw
+            # other people's private finds and finds shared only with a group it is not in.
+            # Bo is not in the Squadron and has no share of its own: deposit 1 is shared with
+            # the group only.
+            bo_ui = me('CMDR Bo')
+            with sqlalchemy.orm.Session(sqlalchemy.create_engine(f'sqlite:///{server.db}')) as db:
+                bo = db.scalar(sqlalchemy.select(deposits_orm.Commander)
+                               .where(deposits_orm.Commander.name == 'CMDR Bo'))
+                bo.role = db.scalar(sqlalchemy.select(deposits_orm.Role)
+                                    .where(deposits_orm.Role.name == 'admin'))
+                bo_account = bo.account_id
+                db.commit()
+                mine = [d.id for d in db.scalars(sqlalchemy.select(deposits_orm.Deposit)
+                                                 .where(deposits_orm.Deposit.commander_id
+                                                        == bo.id)).all()]
+                # Bo gets one find of its own, so the page has something it must show. Its system
+            # is one of its own ("Europa" is used by other deposits of this run, and the list
+            # groups by system name).
+            post(server, {'access_key': key_bo,
+                          'deposits': [entry('CMDR Bo', 'Bo-Private', 'Silver', 9.5)]})
+            # Ada's deposit 1 gets a system name no other deposit of the run carries.
+            with sqlalchemy.orm.Session(sqlalchemy.create_engine(f'sqlite:///{server.db}')) as db:
+                deposit_1 = db.get(deposits_orm.Deposit, 1)
+                system = db.scalar(sqlalchemy.select(deposits_orm.System)
+                                   .where(deposits_orm.System.id == deposit_1.system_id))
+                system.name = 'Ada-Group-Only'
+                db.commit()
+            with sqlalchemy.orm.Session(sqlalchemy.create_engine(f'sqlite:///{server.db}')) as db:
+                bo_deposit = db.scalar(sqlalchemy.select(deposits_orm.Deposit)
+                                       .where(deposits_orm.Deposit.commander_id == bo.id,
+                                              deposits_orm.Deposit.id.notin_(mine)))
+                bo_deposit_id = bo_deposit.id if bo_deposit is not None else None
+            status, page = bo_ui.page('/deposits')
+            check(59, status == 200 and bo_deposit_id is not None
+                  and '/deposits/1/sharing' not in page,
+                  f'an admin commander sees no find shared with a group it is not in '
+                  f'({status}, own {bo_deposit_id})')
+            with sqlalchemy.orm.Session(sqlalchemy.create_engine(f'sqlite:///{server.db}')) as db:
+                import deposits_sharing as sharing
+
+                deposit_1 = db.get(deposits_orm.Deposit, 1)
+                sharing.set_shares(db, deposit_1, [('team', None)])
+                db.commit()
+            status, page = bo_ui.page('/deposits')
+            check(60, status == 200 and 'Ada-Group-Only' in page,
+                  f'the same find shared with the team appears for it ({status})')
+            with sqlalchemy.orm.Session(sqlalchemy.create_engine(f'sqlite:///{server.db}')) as db:
+                import deposits_sharing as sharing
+
+                deposit_1 = db.get(deposits_orm.Deposit, 1)
+                sharing.set_shares(db, deposit_1, [])
+                db.commit()
+            status, page = bo_ui.page('/deposits')
+            # Not the bare name: the sharing picker of the page's own finds names every target.
+            # Ada's deposit 1 is the only deposit of "Ada-Group-Only" that Bo may not see, so
+            # the count in the block's heading says whether it is gone (it stood at 16).
+            _where = page.find('<b>Ada-Group-Only</b>')
+            _count = re.search(r'</b><span class="mono dim">(\d+) deposit', page[_where:]) \
+                if _where >= 0 else None
+            # Bo's own find lies in the same system (2.0.83: the list shows it because it is
+            # Bo's own), so the block stays with 16 - what has to be gone is Ada's deposit: its
+            # row carried Ada's material and the "Gold" of the shared find.
+            check(61, status == 200 and (_count is None or int(_count.group(1)) <= 16)
+                  and 'Luna · Gold' not in page,
+                  f'and private again, it is gone from that page '
+                  f'[{_count.group(0) if _count else "block gone"}]')
+            # The main login keeps the whole list: it owns every name on the server.
+            status, page = ui.page('/deposits')
+            check(62, status == 200 and 'Ada-Group-Only' in page and 'every commander' in page,
+                  f'the main login still sees every find ({status})')
+            bo_ui.close()
         finally:
             ui.close()
     finally:

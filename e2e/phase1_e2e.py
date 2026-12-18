@@ -169,9 +169,10 @@ def main():
     status, _ = call(commander, '/accounts')
     status2, _ = call(commander, '/requests')
     status3, home = call(commander, '/home')
-    check(13, status == 403 and status2 == 403 and 'My deposits' in home
-          and 'Control room' not in home,
-          f'commander is kept off admin pages ({status}, {status2}); "/home" sends it on')
+    # Since 2.0.83 /home answers 403 like every other page the login may not open (before, it
+    # sent the commander on to its own list).
+    check(13, status == 403 and status2 == 403 and status3 == 403 and 'Control room' not in home,
+          f'commander is kept off admin pages ({status}, {status2}, /home {status3})')
 
     # --- 13b) the blacklist is the main login's own page (2026-12-17): a commander does not get
     # it, neither the page nor a way in from the side bar, and a POST is refused too
@@ -466,6 +467,21 @@ def main():
     check('46b', 'Commanders' in links and 'Control room' not in links
           and 'Control room' not in admin_pages and 'Control room' not in admin_home,
           f'a commander with role admin has the admin menu without the control room [{links[:5]}]')
+
+    # --- 46c) 2.0.83: the pages ask the side bar's rules themselves. Until then a commander
+    # with role admin opened the groups page, the commanders page and the audit log, although
+    # the side bar never offered them; the deposits page showed it every find of the server.
+    # (The run's commander is an admin by now - check 46b made it one - so the admin pages it
+    # keeps are /commanders, /accounts and the audit log; what it must not reach are the main
+    # login's pages. A plain commander is checked in 13.)
+    seen = {}
+    for path in ('/commanders', '/accounts', '/audit', '/blacklist', '/home', '/groups',
+                 '/deposits'):
+        seen[path], _ = call(commander, path)
+    check('46c', seen['/blacklist'] == 403 and seen['/home'] == 403
+          and seen['/commanders'] == 200 and seen['/groups'] == 200
+          and seen['/deposits'] == 200,
+          f'an admin commander keeps its admin pages and stays off the main login\'s [{seen}]')
 
     # --- 47/48/49) a commander renames one of its own names
     status, profile = call(commander, '/me')

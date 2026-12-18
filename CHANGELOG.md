@@ -1,3 +1,36 @@
+## 2.0.83
+
+- **The Deposits page shows a login only what it may see.** A newly invited commander with role
+  admin saw **every find of the server** on `/deposits`, private ones and ones shared with a
+  group it is not in. The download (`deposits_server.changes`) always asked
+  `deposits_sharing.visible_condition` - the page did not; it listed every deposit. Now the page
+  asks the same rule, for every name of the login's account (the main login keeps the whole
+  list: it owns every name on the server).
+- **The pages ask the side bar's rules themselves.** Until 2.0.82 only the side bar filtered by
+  `NAV_NEEDS`; the views did not, so a commander with role admin opened the groups page, the
+  commanders page and the audit log although the side bar never offered them, and `/home`
+  answered with a redirect instead of 403. A new table `PAGE_NEEDS` holds one rule per page and
+  the guard applies it before any view runs:
+  - main login only: `/home`, `/home/backups`, `/home/restore`, `/maintenance`, `/blacklist`,
+    `/discord` (the server's settings);
+  - admin: `/commanders`, `/accounts`, `/requests`, `/invitations`, `/audit`;
+  - every login: `/groups`, `/deposits`, `/me` and the profile's pages, `/discord/login`,
+    `/discord/start`, `/discord/link` (a member's own way in);
+  - `/groups/webhooks`: a login with a live commander name.
+- **A commander can make groups again - its own.** `/groups` was locked to admins (2.0.66), so a
+  commander with role admin saw the page but a plain one did not, and no commander could make a
+  group. Now every login opens it and sees **its own groups** (those its names own or administer):
+  it makes a group with one of its own names as owner, runs it, adds its other names and adds its
+  Discord webhooks. The main login keeps the whole list and every name as an owner. The same rule
+  now holds in the form: an owner has to be one of the login's own names (the form used to offer
+  every name of the server).
+- **The commanders page shows an invited admin its own names** (with their keys and devices) and
+  nothing else; changing roles, keys and deleting stay with the main login.
+- `e2e/phase1_e2e.py` check **46c** (an admin commander keeps its admin pages and stays off the
+  main login's) and check 13 (`/home` answers 403 to a commander); `e2e/sharing_e2e.py` checks
+  **59-62** (a find shared only with a group a commander is not in is not on its page; shared with
+  the team it is; private again it is gone; the main login still sees everything).
+
 ## 2.0.82
 
 - **A commander with role admin loses the control room link - for real this time.** The decision
