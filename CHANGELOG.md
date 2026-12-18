@@ -1,3 +1,13 @@
+## 2.0.79
+
+- **The "new" picture shows again.** `/new.gif` (and the favicon) were behind the session check:
+  a browser asks for a picture on its own, and the request that carried no cookie was answered
+  with a redirect to `/login` - the page then drew a broken picture instead of "new". Both are
+  now answered before the session is looked at; they carry nothing but the file.
+  - Nothing else is opened: every page keeps its check (`/deposits` without a session still
+    leads to the login).
+  - **Test 58** in `e2e/sharing_e2e.py` asks for the picture without a cookie and expects a GIF.
+
 ## 2.0.78
 
 - **What the body itself says.** Beside the planet type, a body now shows what decides whether

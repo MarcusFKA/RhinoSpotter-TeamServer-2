@@ -520,6 +520,12 @@ async def guard(request, call_next):
     # shows only what is needed to get out. The POSTs below ask for the main login themselves.
     # After switching off the view sends a 303 back here ("Maintenance mode is off.") - that
     # answer has to come through too, or the visitor sees the web server's page instead.
+    # Pictures the page needs (2.0.78): /new.gif and the favicon are asked for by the browser
+    # itself, before it has any cookie to send - a redirect to /login would leave a broken
+    # picture. They carry nothing but the file, so they need no session.
+    if path in ('/new.gif', '/favicon.ico', '/favicon.svg'):
+        return await call_next(request)
+
     if path in ('/maintenance/off', '/maintenance/off/help'):
         # The views ask _is_main() and the form token; without these two the request would look
         # like one without a session and be refused.

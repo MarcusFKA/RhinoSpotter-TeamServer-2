@@ -119,6 +119,12 @@ class AdminUI:
     def page(self, path):
         return self._call(path)
 
+    def raw(self, path):
+        """(status, bytes) of a path - no cookies are needed for a picture the browser asks
+        for itself (2.0.78)."""
+        with urllib.request.urlopen('http://127.0.0.1:9078' + path, timeout=20) as answer:
+            return answer.status, answer.read()
+
     def post(self, path, form):
         return self._call(path, {**form, 'csrf': self.csrf})
 
@@ -793,6 +799,12 @@ def main():
             name = best[0]['material'] if best else 'Sapphire'
             check(57, f'{name} <b>' in page,
                   f'the materials of that ground are listed ({name})')
+
+            # The picture is asked for by the browser itself (2.0.78): without any cookie it
+            # has to come, or the page shows a broken picture instead of "new".
+            picture = ada_ui.raw('/new.gif')
+            check(58, picture[0] == 200 and picture[1].startswith(b'GIF8'),
+                  f'/new.gif answers without a session ({picture[0]}, {len(picture[1])} B)')
             with deposits_orm.SessionFactory() as session:
                 body = session.scalar(sqlalchemy.select(deposits_orm.Body)
                                       .where(deposits_orm.Body.id == 1))
