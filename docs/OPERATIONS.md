@@ -561,6 +561,19 @@ beside it, and a marker file `maintenance.on` that switches it on.
    delete the `spansh_done` setting row to have old systems re-asked, or wait for
    `GOOD_DAYS` (30).
 
+   Since **2.0.84** the memory `spansh_done` names the bodies it covers
+   (`{"<address>": {"day": "YYYY-MM-DD", "bodies": [journal ids]}}`): a body that turns up
+   later in a system Spansh already answered is asked on the next run instead of waiting 30
+   days. An old date-only entry counts for the bodies that already carry a type or a ground;
+   the empty ones are asked at once. The body's line on the Deposits page shows the volcanism
+   ("Major Silicate Vapour Geysers"; Spansh's "No volcanism" stays out).
+   The **reserve level** is not in Spansh (no such field in the dump); it is asked from EDSM
+   (`api-v1/system?systemName=...&showInformation=1`, field `reserve`: Low / Common / Major /
+   Depleted) by the same thread, once per system - it is a property of the system, so all its
+   bodies get the same text. `body.reserve` (DB 2.0.17), memory `edsm_reserve_done` (a system
+   asked today is not asked again, also when EDSM has no reserve for it), the same pause on
+   failure. The page shows "Common reserve" beside the volcanism.
+
 9. **By hand, without the app:** create `maintenance.on` (`type NUL > maintenance.on` on Windows,
    `touch maintenance.on` on Linux), edit the json, and delete the marker when you are done. Set
    `"away": true` too if the team server itself should step aside; the marker alone only shows the

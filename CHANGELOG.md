@@ -1,3 +1,26 @@
+## 2.0.84
+
+- **A new body in an answered system gets its type at once.** The Spansh memory (`setting`
+  `spansh_done`) held one date per system, so every body that turned up in a system Spansh had
+  already answered waited the full `GOOD_DAYS` (30) with an empty type - seen live in Calor on
+  2026-12-19: `Calor A 3` and `Calor A 4` came in with no type, while `A 1`, `A 2 a` and `A 3 a`
+  had one from 2026-12-18. The memory now names the bodies that were asked
+  (`{'day': 'YYYY-MM-DD', 'bodies': [journal ids]}`); a body not in that list is asked on the
+  next run. The old date-only form still reads and holds its system back as before.
+- **The volcanism is shown beside the body.** `body.volcanism` was stored since 2.0.14 but the
+  Deposits page never printed it; the body's line now carries it ("Major Silicate Vapour
+  Geysers"), and Spansh's "No volcanism" stays out.
+- **The system's reserve level, asked from EDSM.** Spansh has no such field (checked: no
+  `reserveLevel` in the dump of Calor or Sol), EDSM has it in `api-v1/system?showInformation=1`
+  (`reserve`: Low / Common / Major / Depleted). New column `body.reserve` (DB 2.0.17), filled by
+  the same background thread - one request per system by name, remembered in `edsm_reserve_done`
+  for `GOOD_DAYS`, the same pause on failure as the Spansh call. The reserve is a property of
+  the system, so every body of it carries the same text. A system EDSM has no reserve for
+  (Calor, VVO 19, the two Col 359 systems) is remembered too and not asked again. The page
+  shows it as "Common reserve" in the body's line.
+- **Tests:** `e2e/spansh_e2e.py` 32/32 (new 7b-7f for the body list, 21-27 for the reserve
+  level). Needs `python deposits_cli.py upgrade` for `body.reserve` (DB 2.0.16 -> 2.0.17).
+
 ## 2.0.83
 
 - **The Deposits page shows a login only what it may see.** A newly invited commander with role

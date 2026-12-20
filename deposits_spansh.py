@@ -42,6 +42,12 @@ import deposits_orm
 logger = logging.getLogger('deposits_server')
 
 API = 'https://spansh.co.uk/api/dump/'
+# EDSM has what Spansh lacks: the system's reserve level ("Low", "Common", "Major",
+# "Depleted"). Asked by name (the address is not an EDSM key), one request per system, with
+# the same pause and memory as the Spansh call (2.0.84).
+EDSM = 'https://www.edsm.net/api-v1/system?systemName='
+EDSM_TIMEOUT_S = 20
+KEY_RESERVE_DONE = 'edsm_reserve_done'   # JSON {system name: 'YYYY-MM-DD'}
 TIMEOUT_S = 20
 GOOD_DAYS = 30
 PAUSE_S = 3600
@@ -125,30 +131,68 @@ def _set(session, name, value):
 
 
 def wanted(session, now=None, limit=PER_RUN):
-    """[(system address, [body ids])] to ask Spansh for: systems that have bodies without a type,
-    not asked within GOOD_DAYS. At most `limit` systems."""
+    """[(system address, [body ids])] to ask Spansh for: systems with bodies that still miss a
+    type, at most `limit` systems. At most GOOD_DAYS: a system asked for is asked again when
+    a NEW body turns up in it (2.0.84) - the memory `spansh_done` counts for the bodies that
+    were there when it was asked, not for the whole system."""
     now = now or _now()
     done = _done(session)
     System, Body = deposits_orm.System, deposits_orm.Body
 
-    # A body wants an answer when its type is still missing, or when it has a type from
-    # before 2.0.14 and nothing from the newer fields yet (those are filled once; a body
-    # without volcanism keeps `ground`, so it is not asked for again).
+    # A body wants an answer when it has nothing from Spansh yet: no type, or a type from
+    # before 2.0.14 and none of the newer fields. A body Spansh answered (type, ground) is
+    # done - it is not asked for again, and the list below is what keeps a broken system from
+    # asking Spansh for ever.
     rows = session.execute(
         sa.select(System.address, Body.journal_id)
         .join(Body, Body.system_id == System.id)
         .where(System.address.is_not(None), Body.journal_id.is_not(None),
                sa.or_(Body.planet_class.is_(None), Body.ground.is_(None)))).all()
 
+    # An old date-only memory (until 2.0.83) counts for the bodies that already carry
+    # something from Spansh, not for the empty ones (2.0.84): those came later and were never
+    # asked. Calor on 2026-12-20: A 1, A 2 a and A 3 a had a type, A 3 and A 4 did not.
+    answered = collections.defaultdict(set)
+    for address, body_id, planet_class, ground in session.execute(
+            sa.select(System.address, Body.journal_id, Body.planet_class, Body.ground)
+            .join(Body, Body.system_id == System.id)
+            .where(System.address.is_not(None), Body.journal_id.is_not(None))).all():
+        if planet_class is not None or ground is not None:
+            answered[str(address)].add(body_id)
+
     by_system = collections.OrderedDict()
     for address, body_id in rows:
         address = str(address)
-        if _recent(done.get(address), now):
+        entry = done.get(address)
+        if isinstance(entry, str):
+            entry = {'day': entry, 'bodies': sorted(answered[address])}
+
+        if _asked_before(entry, body_id, now):
             continue
 
         by_system.setdefault(address, set()).add(body_id)
 
     return [(address, sorted(ids)) for address, ids in list(by_system.items())[:limit]]
+
+
+def _asked_before(entry, body_id, now):
+    """Whether Spansh was already asked for this body within GOOD_DAYS.
+
+    `spansh_done` maps a system address to the day it was asked (until 2.0.83 only that day, so
+    every later body of the system waited the full GOOD_DAYS - the reason the planets that
+    turned up in Calor on 2026-12-19 kept an empty type). Since 2.0.84 the entry is
+    {'day': 'YYYY-MM-DD', 'bodies': [journal ids]} and a body that was not in that list is
+    asked at once. The old form still reads: its day counts for every body, as before."""
+    if isinstance(entry, dict):
+        day = entry.get('day')
+        bodies = entry.get('bodies') or []
+    else:
+        day, bodies = entry, None
+
+    if not _recent(day, now):
+        return False
+
+    return bodies is None or body_id in bodies
 
 
 def _recent(day, now):
@@ -272,6 +316,124 @@ def fill(session, address, bodies, now=None):
     return written
 
 
+def reserve_level(name, opener=urllib.request.urlopen):
+    """The system's reserve level as EDSM has it -> (text, problem). (None, None) when EDSM
+    knows the system but no reserve (many have none)."""
+    url = f'{EDSM}{urllib.parse.quote(str(name))}&showInformation=1'
+    request = urllib.request.Request(url, headers={
+        'User-Agent': 'RhinoSpotter-TeamServer (team server, reserve level)'})
+    try:
+        with opener(request, timeout=EDSM_TIMEOUT_S) as answer:
+            data = json.load(answer)
+    except urllib.error.HTTPError as exc:
+        return None, f'HTTP {exc.code}'
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return None, f'{type(exc).__name__}: {exc}'
+
+    information = data.get('information') if isinstance(data, dict) else None
+    if not isinstance(information, dict):
+        return None, 'no system in the answer'
+
+    reserve = _text(information.get('reserve'), limit=20)
+
+    return reserve, None
+
+
+def _reserve_done(session):
+    row = session.get(deposits_orm.Setting, KEY_RESERVE_DONE)
+    try:
+        return json.loads(row.value) if row is not None and row.value else {}
+    except ValueError:
+        return {}
+
+
+def _set_reserve_done(session, done):
+    _set(session, KEY_RESERVE_DONE, json.dumps(done, sort_keys=True))
+
+
+def reserves_wanted(session, now=None, limit=PER_RUN):
+    """System names that EDSM has not been asked for within GOOD_DAYS and whose bodies still
+    have no reserve. At most `limit` systems.
+
+    The memory decides, not the empty column: EDSM has no reserve for many systems (Calor,
+    VVO 19, the two Col 359 systems), so a system asked today is not asked again although its
+    bodies stay empty. A system that gets a new body is asked again after GOOD_DAYS."""
+    now = now or _now()
+    done = _reserve_done(session)
+    System, Body = deposits_orm.System, deposits_orm.Body
+
+    rows = session.execute(
+        sa.select(System.name)
+        .join(Body, Body.system_id == System.id)
+        .where(System.name.is_not(None), Body.reserve.is_(None))
+        .distinct()).all()
+
+    names = []
+    for (name,) in rows:
+        if not _recent(done.get(name), now):
+            names.append(name)
+
+    return names[:limit]
+
+
+def fill_reserve(session, name, level):
+    """Write EDSM's reserve level on every body of the system `name` -> number of rows written.
+    The reserve is a property of the system, so all its bodies get the same text."""
+    System, Body = deposits_orm.System, deposits_orm.Body
+    rows = session.scalars(
+        sa.select(Body).join(System, Body.system_id == System.id)
+        .where(System.name == name, Body.reserve.is_(None))).all()
+    for row in rows:
+        row.reserve = level
+
+    return len(rows)
+
+
+def run_reserve(session, opener=urllib.request.urlopen, now=None):
+    """Ask EDSM for the reserve level of the next few systems -> (asked, written, problem)."""
+    asked = written = 0
+    for name in reserves_wanted(session, now):
+        level, problem = reserve_level(name, opener)
+        if problem is not None:
+            logger.warning(f'edsm reserve: {name!r} failed ({problem})')
+
+            return asked, written, problem
+
+        done = _reserve_done(session)
+        done[name] = (now or _now()).date().isoformat()
+        _set_reserve_done(session, done)
+
+        if level is not None:
+            written += fill_reserve(session, name, level)
+        asked += 1
+        session.commit()
+
+    return asked, written, None
+
+
+def seen_body_ids(bodies):
+    """The journal body ids Spansh listed in an answer (bodyId, the number the journal writes
+    into body.journal_id - the same match fill() makes)."""
+    ids = set()
+    for body in bodies or ():
+        body_id = body.get('bodyId')
+        if isinstance(body_id, int):
+            ids.add(body_id)
+
+    return sorted(ids)
+
+
+def _journal_ids(session, address):
+    """The journal ids the team server already knows for a system address."""
+    rows = session.execute(
+        sa.select(deposits_orm.Body.journal_id)
+        .join(deposits_orm.System, deposits_orm.Body.system_id == deposits_orm.System.id)
+        .where(deposits_orm.System.address == _address(address),
+               deposits_orm.Body.journal_id.is_not(None))).all()
+
+    return [row[0] for row in rows]
+
+
 def _address(value):
     try:
         return int(value)
@@ -291,7 +453,9 @@ def run_once(session, opener=urllib.request.urlopen, now=None):
             return asked, filled, problem
 
         done = _done(session)
-        done[str(address)] = (now or _now()).date().isoformat()
+        done[str(address)] = {'day': (now or _now()).date().isoformat(),
+                              'bodies': sorted(set(_journal_ids(session, address))
+                                               | set(seen_body_ids(bodies)))}
         _set_done(session, done)
 
         filled += fill(session, address, bodies, now)
@@ -337,6 +501,15 @@ def _loop():
                                     f'filled')
                     if problem is not None:
                         pause_until = time.monotonic() + PAUSE_S
+                    else:
+                        # the reserve level comes from EDSM (2.0.84); only when Spansh was
+                        # reachable, so an outage does not double the wait
+                        r_asked, r_written, r_problem = run_reserve(session)
+                        if r_asked:
+                            logger.info(f'edsm: {r_asked} system(s) asked, '
+                                        f'{r_written} reserve level(s) written')
+                        if r_problem is not None:
+                            pause_until = time.monotonic() + PAUSE_S
         except Exception:
             # The thread must outlive a broken row or a locked db: it is a nicety, not a duty.
             logger.exception('spansh: lookup failed')

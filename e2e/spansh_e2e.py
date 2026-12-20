@@ -214,6 +214,59 @@ def main():
         check(16, again == ['9465973843377'],
               f'a body with a type from before 2.0.14 is asked for again ({again})')
 
+    # --- 7b) 2.0.84: a NEW body in a system Spansh already answered is asked at once. Until
+    # then the memory was one date per system, so the planets that turned up in Calor on
+    # 2026-12-19 kept an empty type for up to GOOD_DAYS (seen live: "Calor A 3" with no type,
+    # "Calor A 4" too).
+    with deposits_orm.SessionFactory() as session:
+        session.execute(__import__('sqlalchemy').delete(deposits_orm.Body))
+        session.execute(__import__('sqlalchemy').delete(deposits_orm.System))
+        session.execute(__import__('sqlalchemy').delete(deposits_orm.Setting)
+                        .where(deposits_orm.Setting.name == deposits_spansh.KEY_DONE))
+        session.commit()
+
+        system = deposits_orm.System(name='Amarak', address=9465973843377)
+        session.add(system)
+        session.flush()
+        session.add(deposits_orm.Body(name='Amarak B 1', system_id=system.id, journal_id=23))
+        session.commit()
+
+        opener, _ = opener_for(ANSWER)
+        deposits_spansh.run_once(session, opener=opener)
+        done = deposits_spansh._done(session)
+        # Spansh listed bodies 1, 19, 23 and 24; the memory names them all (a body that turns
+        # up later is what the list is compared against).
+        check('7b', isinstance(done.get('9465973843377'), dict)
+              and done['9465973843377'].get('bodies') == [1, 19, 23, 24]
+              and done['9465973843377'].get('day'),
+              f'the memory names the bodies that were asked ({done.get("9465973843377")})')
+
+        # the same body: nothing to ask
+        check('7c', deposits_spansh.wanted(session) == [],
+              'a body already answered is not asked again')
+
+        # a new body in that same system, same day: asked at once
+        session.add(deposits_orm.Body(name='Amarak A 3', system_id=system.id, journal_id=12))
+        session.commit()
+        asked_now = [address for address, _ in deposits_spansh.wanted(session)]
+        check('7d', asked_now == ['9465973843377'],
+              f'a new body in an answered system is asked at once ({asked_now})')
+
+        # the old form of the memory (one date per system): it counts for the bodies that
+        # already have something from Spansh, and the empty ones are asked at once
+        done['9465973843377'] = '2026-12-18'
+        deposits_spansh._set_done(session, done)
+        session.commit()
+        import datetime as _dt
+        old_now = _dt.datetime(2026, 12, 19, 12, 0, tzinfo=_dt.timezone.utc)
+        old_asked = deposits_spansh.wanted(session, now=old_now)
+        check('7e', old_asked == [('9465973843377', [12])],
+              f'a date-only memory asks for the empty body at once ({old_asked})')
+        later = _dt.datetime(2027, 2, 20, 12, 0, tzinfo=_dt.timezone.utc)
+        asked_later = [address for address, _ in deposits_spansh.wanted(session, now=later)]
+        check('7f', asked_later == ['9465973843377'],
+              f'and asks again once it is older than GOOD_DAYS ({asked_later})')
+
     # --- 8) the ground rule itself (the plugin's rs_core/grounds.py)
     import deposits_grounds
     cases = [
@@ -245,6 +298,59 @@ def main():
     check(20, sheet.price('Sapphire') > deposits_grounds.HIGH_VALUE_MIN
           and 'Copper' not in sheet.worth(('Sapphire', 'Copper')),
           'worth() drops what pays little')
+
+    # --- 10) the reserve level from EDSM (2.0.84). Spansh has no such field, EDSM answers
+    # by system name; the level belongs to the system, so every body of it gets it.
+    EDSM_ANSWER = {'name': 'Sol', 'information': {'economy': 'Refinery', 'reserve': 'Common'}}
+
+    with deposits_orm.SessionFactory() as session:
+        session.execute(__import__('sqlalchemy').delete(deposits_orm.Body))
+        session.execute(__import__('sqlalchemy').delete(deposits_orm.System))
+        session.execute(__import__('sqlalchemy').delete(deposits_orm.Setting)
+                        .where(deposits_orm.Setting.name == deposits_spansh.KEY_RESERVE_DONE))
+        session.commit()
+
+        system = deposits_orm.System(name='Sol', address=10477373803)
+        session.add(system)
+        session.flush()
+        session.add(deposits_orm.Body(name='Sol A 1', system_id=system.id, journal_id=1))
+        session.add(deposits_orm.Body(name='Sol A 2', system_id=system.id, journal_id=2))
+        session.commit()
+
+        wanted_names = deposits_spansh.reserves_wanted(session)
+        check(21, wanted_names == ['Sol'], f'the reserve lookup wants the system ({wanted_names})')
+
+        opener, calls = opener_for(EDSM_ANSWER)
+        asked, written, problem = deposits_spansh.run_reserve(session, opener=opener)
+        check(22, asked == 1 and written == 2 and problem is None,
+              f'the reserve level is asked once and written on both bodies '
+              f'({asked}, {written}, {problem})')
+        levels = [b.reserve for b in session.scalars(
+            __import__('sqlalchemy').select(deposits_orm.Body)).all()]
+        check(23, levels == ['Common', 'Common'], f'both bodies carry it ({levels})')
+        check(24, calls and 'edsm.net' in calls[0] and 'Sol' in calls[0],
+              f'the request goes to EDSM by name ({calls[0] if calls else "no call"})')
+
+        again = deposits_spansh.reserves_wanted(session)
+        check(25, again == [], f'a system asked today is not asked again ({again})')
+
+    # an answer without a reserve: the system is remembered, nothing is written
+    with deposits_orm.SessionFactory() as session:
+        session.execute(__import__('sqlalchemy').delete(deposits_orm.Body))
+        session.commit()
+        system = session.scalar(__import__('sqlalchemy').select(deposits_orm.System)
+                                .where(deposits_orm.System.name == 'Sol'))
+        session.add(deposits_orm.Body(name='Sol A 3', system_id=system.id, journal_id=3))
+        session.commit()
+        session.execute(__import__('sqlalchemy').delete(deposits_orm.Setting)
+                        .where(deposits_orm.Setting.name == deposits_spansh.KEY_RESERVE_DONE))
+        session.commit()
+        opener, _ = opener_for({'name': 'Sol', 'information': {'reserve': None}})
+        asked, written, problem = deposits_spansh.run_reserve(session, opener=opener)
+        check(26, asked == 1 and written == 0 and problem is None,
+              f'no reserve in the answer: nothing written, no failure ({asked}, {written})')
+        check(27, deposits_spansh.reserves_wanted(session) == [],
+              'and the system is not asked again today')
 
     print()
     print(f'{ok_count}/{ok_count + len(fails)} - fails: {fails}')

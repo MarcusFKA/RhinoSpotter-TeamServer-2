@@ -190,6 +190,30 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_backups()` | backup files, newest first |
 
 
+## deposits_spansh
+
+| Function | What it does |
+|---|---|
+| `start()`, `stop()` | the background thread (`_loop`, every `WAIT_S`); looks again after `PAUSE_S` on a failure |
+| `on(session)`, `set_on(session, yes)` | the switch in `setting` `spansh_planet_class` ('off' turns it off) |
+| `wanted(session, now, limit)` | `[(system address, [journal ids])]`: bodies with no type, or no ground yet, not asked within `GOOD_DAYS` |
+| `_asked_before(entry, body_id, now)` | whether the memory covers this body: `{'day', 'bodies'}` (2.0.84) or an old date-only entry |
+| `dump(address, opener)` | Spansh's dump -> `(bodies, None)` or `(None, problem)` |
+| `fill(session, address, bodies, now)` | writes type, volcanism, ground, mining locations, gravity, distance |
+| `run_once(session, opener, now)` | asks the next `PER_RUN` systems, writes the memory, returns `(asked, filled, problem)` |
+| `reserve_level(name, opener)` | EDSM `api-v1/system?showInformation=1` -> `(text, problem)` (`reserve`: Low/Common/Major/Depleted) |
+| `reserves_wanted(session, now, limit)` | systems EDSM was not asked for within `GOOD_DAYS` and whose bodies have no reserve |
+| `fill_reserve(session, name, level)` | writes the level on every body of the system (the reserve is system-wide) |
+| `run_reserve(session, opener, now)` | asks EDSM, writes the memory `edsm_reserve_done`, returns `(asked, written, problem)` |
+| `short(name)` | Spansh's subType as the table cell (`High metal content world` -> `HMC`) |
+| `seen_body_ids(bodies)` | the `bodyId`s of an answer (the number `body.journal_id` carries) |
+
+`fill()` matches over `bodyId` (= `body.journal_id`), never `id64` (2.0.72). Since 2.0.84 the
+memory `spansh_done` is `{address: {'day': 'YYYY-MM-DD', 'bodies': [journal ids]}}`, so a body
+that turns up later is asked at once; an old date-only entry counts for the bodies that already
+carry a type or a ground. `body.reserve` (DB 2.0.17) comes from EDSM, one request per system.
+
+
 ## deposits_migration
 
 A database uploaded from another team server on the control room (`POST /migration`, main login

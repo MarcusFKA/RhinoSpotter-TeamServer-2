@@ -4122,8 +4122,15 @@ def _yield_block(body):
 
 
 def _body_facts(body):
-    """Gravity and distance to arrival, when Spansh told them (2.0.78)."""
+    """Volcanism, reserve level, gravity and distance to arrival, as far as they are known
+    (2.0.78: gravity and distance; 2.0.84: volcanism and reserve)."""
     facts = []
+    if body is not None and body.volcanism:
+        # "No volcanism" is Spansh's way of saying there is none: nothing to show.
+        if body.volcanism.strip().lower() != 'no volcanism':
+            facts.append(body.volcanism)
+    if body is not None and getattr(body, 'reserve', None):
+        facts.append(f'{body.reserve} reserve')
     if body is not None and body.gravity:
         facts.append(f'{body.gravity:.2f} g')
     if body is not None and body.distance:
