@@ -173,6 +173,8 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_empty_bodies(session, hidden, main)` | `{system name: [Body]}` - the landable bodies with no deposit at all; a commander's login sees only systems its own names have finds in |
 | `_empty_body_block(body, open_all, hidden)` | one such body: type, ground, facts, mining locations, yield, "no deposit" (no table) |
 | `_waiting_requests()` | number behind "Requests" in the side bar (2.0.85): accounts with `approved_time` NULL |
+| `_may_run_group(session, group_id)` | whether this login may change the group: an admin every group, a plain commander only the groups its own names own or administer (2.0.86) |
+| `groups_page()` | `/groups`: the main login and an admin see every group, a plain commander only its own (2.0.86); `NAV_COMMANDER` carries the link |
 | `_deposit_row(d, back, place)` | one table row on /deposits |
 | `_trial_until(trial)` | form value -> `trial_until` |
 | `_live_commander(session, id)` | commander not deleted, else 404 |

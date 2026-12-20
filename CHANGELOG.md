@@ -1,3 +1,23 @@
+## 2.0.86
+
+- **A plain commander gets the groups page back.** 2.0.83 opened `/groups` to every login
+  (`PAGE_NEEDS['/groups'] = NEEDS_ANY`) and let a commander make a group of its own name - but
+  the side bar of a plain commander (`NAV_COMMANDER`) still had no entry for it: its menu read
+  My deposits, My profile, Group webhooks, Password. The page answered 200 when the address was
+  typed, and no link led there, so "normal users still cannot create groups" (the user).
+  Now `NAV_COMMANDER` carries **Groups** right after My deposits.
+- **A plain commander sees only the groups it runs** (owner or admin in `group_member`), the
+  same rule `/groups/webhooks` uses; until now `/groups` listed every group of the server to
+  everybody. The main login and a commander with role admin keep the whole list.
+- **Changing a group asks for the right to run it.** `_may_run_group(session, group_id)` guards
+  `POST /groups/<id>/add`, `/role`, `/remove` and `/delete`: an admin every group, a plain
+  commander only its own (owner/admin); anything else answers 403. Before, the page rule alone
+  (`NEEDS_ANY`) let any commander add, demote or delete members of any group.
+- Probed on a copy of the production database (Samuel Keel, role user): `/groups` 200, menu
+  `Groups`, owner choice only its own name, group made (`The group is made`), and the page
+  lists only the groups it runs. Suites: phase1 67/67, sharing 65/65, discord 31/31,
+  requests 36/36, spansh 40/40.
+
 ## 2.0.85
 
 - **A system brings every landable body with it.** Until 2.0.84 a body got a row of its own

@@ -353,7 +353,7 @@ NAV = (('/home', 'Control room'), ('/maintenance', 'Maintenance'),
        ('/blacklist', 'Blacklist'), ('/discord', 'Discord'), ('/me', 'My profile'))
 
 # A commander's own pages (role 'user'): no accounts, no other names, no log.
-NAV_COMMANDER = (('/deposits', 'My deposits'), ('/me', 'My profile'),
+NAV_COMMANDER = (('/deposits', 'My deposits'), ('/groups', 'Groups'), ('/me', 'My profile'),
                  ('/groups/webhooks', 'Group webhooks'), ('/me/password', 'Password'))
 
 
@@ -2568,11 +2568,38 @@ def _kinds_text(hook):
                      if getattr(hook, kind, False)) or 'nothing'
 
 
+def _may_run_group(session, group_id):
+    """Whether the login of this request may change this group: the main login and an admin
+    commander every group, a plain commander only the groups its own names own or administer
+    (2.0.86) - the same rule that /groups shows it and that /groups/webhooks uses."""
+    if _allowed(NEEDS_ADMIN):
+        return True
+
+    mine = {c.id for c in _my_names(session, _ACCOUNT_ID.get(), main=False)}
+    if not mine:
+        return False
+
+    return session.scalar(
+        sa.select(deposits_orm.GroupMember)
+        .where(deposits_orm.GroupMember.group_id == group_id,
+               deposits_orm.GroupMember.commander_id.in_(mine),
+               deposits_orm.GroupMember.role.in_(('owner', 'admin')))) is not None
+
+
 @app.get('/groups')
 def groups_page(done: str = '', error: str = ''):
-    """Groups of commanders: who is in them, with which role, and their Discord webhooks."""
+    """Groups of commanders: who is in them, with which role, and their Discord webhooks.
+    2.0.86: a plain commander sees only the groups its own names run (owner/admin) - the same
+    rule as /groups/webhooks; the main login and an admin see every group."""
     with deposits_orm.SessionFactory() as session:
         groups = _groups_of(session)
+        if not _allowed(NEEDS_ADMIN):
+            mine = {c.id for c in _my_names(session, _ACCOUNT_ID.get(), main=False)}
+            managed = {m.group_id for m in session.scalars(
+                sa.select(deposits_orm.GroupMember)
+                .where(deposits_orm.GroupMember.commander_id.in_(mine),
+                       deposits_orm.GroupMember.role.in_(('owner', 'admin')))).all()}
+            groups = [g for g in groups if g[0].id in managed]
         hooks = {}
         for hook in session.scalars(sa.select(deposits_orm.GroupWebhook)).all():
             hooks.setdefault(hook.group_id, []).append(hook)
@@ -2657,6 +2684,8 @@ async def add_member(request: fastapi.Request, group_id: int):
         group = session.get(deposits_orm.Group, group_id)
         if group is None:
             raise fastapi.HTTPException(404)
+        if not _may_run_group(session, group.id):
+            raise fastapi.HTTPException(403)
 
         row = session.scalar(sa.select(deposits_orm.Commander)
                              .where(deposits_orm.Commander.name == commander.strip(),
@@ -2693,6 +2722,8 @@ async def set_member_role(request: fastapi.Request, group_id: int):
         return _back('/groups?error=' + urllib.parse.quote('That is not a group role.'))
 
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        if not _may_run_group(session, group_id):
+            raise fastapi.HTTPException(403)
         member = session.scalar(
             sa.select(deposits_orm.GroupMember)
             .join(deposits_orm.Commander,
@@ -2716,6 +2747,8 @@ async def remove_member(request: fastapi.Request, group_id: int):
     """Take a commander out of the group."""
     commander = request.state.form.get('commander', '')
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        if not _may_run_group(session, group_id):
+            raise fastapi.HTTPException(403)
         member = session.scalar(
             sa.select(deposits_orm.GroupMember)
             .join(deposits_orm.Commander,
@@ -2742,6 +2775,8 @@ async def delete_group(request: fastapi.Request, group_id: int):
         group = session.get(deposits_orm.Group, group_id)
         if group is None:
             raise fastapi.HTTPException(404)
+        if not _may_run_group(session, group.id):
+            raise fastapi.HTTPException(403)
 
         if confirm.strip() != group.name:
             return _page('Groups', f'<p class="bad">Type the name {_e(group.name)} exactly to '
