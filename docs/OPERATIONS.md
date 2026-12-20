@@ -574,6 +574,16 @@ beside it, and a marker file `maintenance.on` that switches it on.
    asked today is not asked again, also when EDSM has no reserve for it), the same pause on
    failure. The page shows "Common reserve" beside the volcanism.
 
+   Since **2.0.85** the same Spansh answer also says which bodies are landable (`isLandable`):
+   `fill_system()` writes every landable body of the system as a row of its own
+   (`body.landable`, DB 2.0.18), so a planet nobody has mined yet is on the Deposits page with
+   its type, volcanism, reserve and yield - marked "no deposit", without a table. A star, a gas
+   giant or a barycentre gets no row. Systems already in the database are asked once more (the
+   memory `spansh_landable_done` keeps it to one question per system); a body that arrives
+   later takes the reserve level its system's other bodies carry, no second EDSM question.
+   The list of bodies without a deposit is shown in the plain list only, and a commander's
+   login sees a system only when one of its own names has a find there.
+
 9. **By hand, without the app:** create `maintenance.on` (`type NUL > maintenance.on` on Windows,
    `touch maintenance.on` on Linux), edit the json, and delete the marker when you are done. Set
    `"away": true` too if the team server itself should step aside; the marker alone only shows the

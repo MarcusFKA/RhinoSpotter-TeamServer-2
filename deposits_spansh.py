@@ -48,6 +48,8 @@ API = 'https://spansh.co.uk/api/dump/'
 EDSM = 'https://www.edsm.net/api-v1/system?systemName='
 EDSM_TIMEOUT_S = 20
 KEY_RESERVE_DONE = 'edsm_reserve_done'   # JSON {system name: 'YYYY-MM-DD'}
+# JSON {system address: true} - systems whose landable bodies were looked for (2.0.85)
+KEY_LANDABLE = 'spansh_landable_done'
 TIMEOUT_S = 20
 GOOD_DAYS = 30
 PAUSE_S = 3600
@@ -131,10 +133,14 @@ def _set(session, name, value):
 
 
 def wanted(session, now=None, limit=PER_RUN):
-    """[(system address, [body ids])] to ask Spansh for: systems with bodies that still miss a
-    type, at most `limit` systems. At most GOOD_DAYS: a system asked for is asked again when
-    a NEW body turns up in it (2.0.84) - the memory `spansh_done` counts for the bodies that
-    were there when it was asked, not for the whole system."""
+    """[(system address, [body ids])] to ask Spansh for: systems that still have bodies
+    without a type, at most `limit` systems. A system asked for is asked again when a NEW
+    body turns up in it (2.0.84) - the memory `spansh_done` counts for the bodies that were
+    there when it was asked, not for the whole system.
+
+    Since 2.0.85 a system is also asked when Spansh answered it before the landable bodies
+    were kept (`landable` is NULL on its rows): that answer did not carry the bodies nobody
+    has mined yet, so the page is missing them. One more question per such system, once."""
     now = now or _now()
     done = _done(session)
     System, Body = deposits_orm.System, deposits_orm.Body
@@ -160,6 +166,17 @@ def wanted(session, now=None, limit=PER_RUN):
         if planet_class is not None or ground is not None:
             answered[str(address)].add(body_id)
 
+    # Systems whose rows predate the landable-body lookup (2.0.85): asked once more, so their
+    # unmined planets arrive. `_landable_checked` remembers that this was done, otherwise
+    # every system with a body Spansh has no isLandable for would be asked on every run.
+    legacy = set()
+    for (address,) in session.execute(
+            sa.select(System.address).join(Body, Body.system_id == System.id)
+            .where(System.address.is_not(None), Body.journal_id.is_not(None),
+                   Body.landable.is_(None)).distinct()).all():
+        if not _landable_checked(session, address):
+            legacy.add(str(address))
+
     by_system = collections.OrderedDict()
     for address, body_id in rows:
         address = str(address)
@@ -172,7 +189,31 @@ def wanted(session, now=None, limit=PER_RUN):
 
         by_system.setdefault(address, set()).add(body_id)
 
+    for address in sorted(legacy):
+        by_system.setdefault(address, set())
+
     return [(address, sorted(ids)) for address, ids in list(by_system.items())[:limit]]
+
+
+def _landable_checked(session, address):
+    """Whether the landable bodies of `address` were looked for already (2.0.85)."""
+    row = session.get(deposits_orm.Setting, KEY_LANDABLE)
+
+    return str(address) in _json_map(row)
+
+
+def _set_landable_checked(session, address):
+    row = session.get(deposits_orm.Setting, KEY_LANDABLE)
+    done = _json_map(row)
+    done[str(address)] = True
+    _set(session, KEY_LANDABLE, json.dumps(done, sort_keys=True))
+
+
+def _json_map(row):
+    try:
+        return json.loads(row.value) if row is not None and row.value else {}
+    except ValueError:
+        return {}
 
 
 def _asked_before(entry, body_id, now):
@@ -300,6 +341,9 @@ def fill(session, address, bodies, now=None):
             row.ground = deposits_grounds.classify(row.planet_class,
                                                    row.volcanism or volcanism)
 
+        if row.landable is None and isinstance(body.get('isLandable'), bool):
+            row.landable = body.get('isLandable')
+
         signals = (body.get('signals') or {}).get('signals') or {}
         count = signals.get(deposits_grounds.MINING_SIGNAL)
         if isinstance(count, int) and row.locations is None:
@@ -357,7 +401,11 @@ def reserves_wanted(session, now=None, limit=PER_RUN):
 
     The memory decides, not the empty column: EDSM has no reserve for many systems (Calor,
     VVO 19, the two Col 359 systems), so a system asked today is not asked again although its
-    bodies stay empty. A system that gets a new body is asked again after GOOD_DAYS."""
+    bodies stay empty.
+
+    A system that gained landable bodies with the Spansh lookup (2.0.85) is the exception: its
+    old bodies carry the level, the new ones do not, so they are filled from the level the
+    system already has - no second question to EDSM for the same system."""
     now = now or _now()
     done = _reserve_done(session)
     System, Body = deposits_orm.System, deposits_orm.Body
@@ -370,15 +418,29 @@ def reserves_wanted(session, now=None, limit=PER_RUN):
 
     names = []
     for (name,) in rows:
-        if not _recent(done.get(name), now):
-            names.append(name)
+        if _recent(done.get(name), now):
+            # asked already: what the system's other bodies carry is the answer - give it to
+            # the bodies that arrived later (2.0.85), without asking EDSM again
+            fill_reserve(session, name, _known_reserve(session, name))
+            continue
+        names.append(name)
 
     return names[:limit]
 
 
+def _known_reserve(session, name):
+    """The reserve level the system `name` already carries on any of its bodies (None: none)."""
+    System, Body = deposits_orm.System, deposits_orm.Body
+
+    return session.scalar(
+        sa.select(Body.reserve).join(System, Body.system_id == System.id)
+        .where(System.name == name, Body.reserve.is_not(None)).limit(1))
+
+
 def fill_reserve(session, name, level):
     """Write EDSM's reserve level on every body of the system `name` -> number of rows written.
-    The reserve is a property of the system, so all its bodies get the same text."""
+    The reserve is a property of the system, so all its bodies get the same text - including
+    the landable ones that came in with the system lookup (2.0.85)."""
     System, Body = deposits_orm.System, deposits_orm.Body
     rows = session.scalars(
         sa.select(Body).join(System, Body.system_id == System.id)
@@ -434,6 +496,56 @@ def _journal_ids(session, address):
     return [row[0] for row in rows]
 
 
+def fill_system(session, address, bodies, now=None):
+    """Write EVERY landable body of `address` as a row of its own -> number of bodies added.
+
+    Until 2.0.84 a body got a row only when an upload carried a deposit for it: a landable
+    planet nobody had mined did not exist for the team server and could not be shown on the
+    Deposits page. Now a system that is asked (because it is new, or because a body of it is
+    still empty) brings its landable bodies with it - type, volcanism, ground, mining
+    locations, gravity, distance and `landable` - so the page lists them with an empty table.
+    Bodies that already have a row are left to fill(); non-landable bodies are not created
+    (a star, a gas giant or a moon nobody can land on is no place to mine).
+    """
+    System, Body = deposits_orm.System, deposits_orm.Body
+    system = session.scalar(sa.select(System).where(System.address == _address(address)))
+    if system is None:
+        return 0
+
+    have = {row for (row,) in session.execute(
+        sa.select(Body.journal_id).where(Body.system_id == system.id,
+                                         Body.journal_id.is_not(None))).all()}
+
+    added = 0
+    for body in bodies or ():
+        body_id = body.get('bodyId')
+        if not isinstance(body_id, int) or body_id in have:
+            continue
+        if body.get('isLandable') is not True:
+            continue
+
+        sub_type = body.get('subType') or body.get('type')
+        if not sub_type:
+            continue
+
+        row = Body(name=_text(body.get('name'), limit=100) or f'body {body_id}',
+                   system_id=system.id, journal_id=body_id,
+                   planet_class=short(sub_type), landable=True)
+        volcanism = _text(body.get('volcanismType'))
+        row.volcanism = volcanism
+        row.ground = deposits_grounds.classify(row.planet_class, volcanism)
+        signals = (body.get('signals') or {}).get('signals') or {}
+        count = signals.get(deposits_grounds.MINING_SIGNAL)
+        row.locations = count if isinstance(count, int) else None
+        row.gravity = _gravity(body.get('gravity'))
+        row.distance = _minutes(body.get('distanceToArrival'))
+        session.add(row)
+        have.add(body_id)
+        added += 1
+
+    return added
+
+
 def _address(value):
     try:
         return int(value)
@@ -443,7 +555,12 @@ def _address(value):
 
 def run_once(session, opener=urllib.request.urlopen, now=None):
     """Ask Spansh for the next few systems -> (systems asked, bodies filled, reason of the first
-    failure). A failure stops the run: the next one is PAUSE_S later."""
+    failure). A failure stops the run: the next one is PAUSE_S later.
+
+    Every system asked brings its landable bodies with it (2.0.85): a planet nobody has mined
+    yet gets a row of its own and is shown on the Deposits page with its type, volcanism and
+    reserve. That is the reason a system is asked at all - `wanted()` also names a system
+    whose bodies are complete but whose landable bodies are not all there yet."""
     asked = filled = 0
     for address, _ in wanted(session, now):
         bodies, problem = dump(address, opener)
@@ -452,13 +569,16 @@ def run_once(session, opener=urllib.request.urlopen, now=None):
 
             return asked, filled, problem
 
+        filled += fill(session, address, bodies, now)
+        filled += fill_system(session, address, bodies, now)
+
         done = _done(session)
         done[str(address)] = {'day': (now or _now()).date().isoformat(),
                               'bodies': sorted(set(_journal_ids(session, address))
                                                | set(seen_body_ids(bodies)))}
         _set_done(session, done)
+        _set_landable_checked(session, address)
 
-        filled += fill(session, address, bodies, now)
         asked += 1
         session.commit()
 
@@ -503,7 +623,9 @@ def _loop():
                         pause_until = time.monotonic() + PAUSE_S
                     else:
                         # the reserve level comes from EDSM (2.0.84); only when Spansh was
-                        # reachable, so an outage does not double the wait
+                        # reachable, so an outage does not double the wait. New landable
+                        # bodies (2.0.85) arrive with `reserve` empty: the next round fills
+                        # them, because reserves_wanted() looks at the empty column.
                         r_asked, r_written, r_problem = run_reserve(session)
                         if r_asked:
                             logger.info(f'edsm: {r_asked} system(s) asked, '

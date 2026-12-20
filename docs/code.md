@@ -169,11 +169,14 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_medal(rigs)`, `_rigs(rigs)`, `_best_rigs(session)` | medal as in the plugin (`rs_core/medal`): 4 rigs bronze, 5 silver, 6 or more gold; a location or system has that of its best spot not depleted, whatever the filter |
 | `_options(chosen, choices)` | options of a drop-down |
 | `_find_statement(q, commander, state, since, medal)` | the search query of /deposits; `since`: upload day, for `depleted` the day of the mark, for `deleted` that of the delete |
-| `_system_block(name, deposits, back, open_all, best, hidden)` | one folded system on /deposits; BLACKLISTED when in `hidden` |
+| `_system_block(name, deposits, back, open_all, best, hidden, empty=())` | one folded system on /deposits; BLACKLISTED when in `hidden`; `empty`: its landable bodies without a deposit (2.0.85) |
+| `_empty_bodies(session, hidden, main)` | `{system name: [Body]}` - the landable bodies with no deposit at all; a commander's login sees only systems its own names have finds in |
+| `_empty_body_block(body, open_all, hidden)` | one such body: type, ground, facts, mining locations, yield, "no deposit" (no table) |
+| `_waiting_requests()` | number behind "Requests" in the side bar (2.0.85): accounts with `approved_time` NULL |
 | `_deposit_row(d, back, place)` | one table row on /deposits |
 | `_trial_until(trial)` | form value -> `trial_until` |
 | `_live_commander(session, id)` | commander not deleted, else 404 |
-| `_page(title, body, here)` | whole HTML page with side bar |
+| `_page(title, body, here)` | whole HTML page with side bar (`_nav` filtered by the login's rights, `_marked_off` adds the counts) |
 | `_confirm(action, summary, name, button)` | folded delete form, name typed to confirm |
 | `_back(to)` | 303 redirect |
 | `_text(message, status)` | plain text answer |
@@ -196,10 +199,13 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 |---|---|
 | `start()`, `stop()` | the background thread (`_loop`, every `WAIT_S`); looks again after `PAUSE_S` on a failure |
 | `on(session)`, `set_on(session, yes)` | the switch in `setting` `spansh_planet_class` ('off' turns it off) |
-| `wanted(session, now, limit)` | `[(system address, [journal ids])]`: bodies with no type, or no ground yet, not asked within `GOOD_DAYS` |
+| `wanted(session, now, limit)` | `[(system address, [journal ids])]`: bodies with no type, or no ground yet, not asked within `GOOD_DAYS`; plus systems whose rows predate the landable lookup (2.0.85), once |
 | `_asked_before(entry, body_id, now)` | whether the memory covers this body: `{'day', 'bodies'}` (2.0.84) or an old date-only entry |
 | `dump(address, opener)` | Spansh's dump -> `(bodies, None)` or `(None, problem)` |
-| `fill(session, address, bodies, now)` | writes type, volcanism, ground, mining locations, gravity, distance |
+| `fill(session, address, bodies, now)` | writes type, volcanism, ground, mining locations, gravity, distance, `landable` on the rows that exist |
+| `fill_system(session, address, bodies, now)` | creates a row for every landable body of the system that has none yet (2.0.85) |
+| `_landable_checked(session, address)`, `_set_landable_checked(...)` | the memory `spansh_landable_done`: which systems were looked through for landable bodies |
+| `_known_reserve(session, name)` | the reserve level the system already carries on any body (the new bodies take it, 2.0.85) |
 | `run_once(session, opener, now)` | asks the next `PER_RUN` systems, writes the memory, returns `(asked, filled, problem)` |
 | `reserve_level(name, opener)` | EDSM `api-v1/system?showInformation=1` -> `(text, problem)` (`reserve`: Low/Common/Major/Depleted) |
 | `reserves_wanted(session, now, limit)` | systems EDSM was not asked for within `GOOD_DAYS` and whose bodies have no reserve |
@@ -212,6 +218,14 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 memory `spansh_done` is `{address: {'day': 'YYYY-MM-DD', 'bodies': [journal ids]}}`, so a body
 that turns up later is asked at once; an old date-only entry counts for the bodies that already
 carry a type or a ground. `body.reserve` (DB 2.0.17) comes from EDSM, one request per system.
+
+Since 2.0.85 `run_once()` also calls `fill_system()`: every landable body of the system gets a
+row (`body.landable`, DB 2.0.18), so a planet nobody has mined is on the Deposits page with its
+type, volcanism, ground and reserve. A system whose rows still have `landable` NULL (from before
+that) is asked once more - the memory `spansh_landable_done` keeps it at one question. A body
+that arrives later takes the reserve level the system's other bodies carry
+(`reserves_wanted()` calls `fill_reserve()` with `_known_reserve()` instead of asking EDSM
+again).
 
 
 ## deposits_migration

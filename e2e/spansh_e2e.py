@@ -47,7 +47,7 @@ ANSWER = {
             {'bodyId': 1, 'id64': 36038262992807345, 'type': 'Star',
              'subType': 'M (Red dwarf) Star', 'name': 'Amarak'},
             {'bodyId': 19, 'id64': 72067060011771313, 'type': 'Planet',
-             'subType': 'Icy body', 'name': 'Amarak A 2 a'},
+             'subType': 'Icy body', 'name': 'Amarak A 2 a', 'isLandable': True},
             {'bodyId': 23, 'id64': 36038262992807441, 'type': 'Planet',
              'subType': 'Icy body', 'name': 'Amarak B 1', 'isLandable': True,
              'volcanismType': 'Major Water Geysers', 'gravity': 0.1,
@@ -142,8 +142,10 @@ def main():
 
         opener, calls = opener_for(ANSWER)
         asked, filled, problem = deposits_spansh.run_once(session, opener=opener)
-        check(6, asked == 1 and filled == 1 and problem is None,
-              f'run_once() asks once and fills the type ({asked}, {filled}, {problem})')
+        # 2.0.85: `filled` counts the rows that got something - the body that was there and
+        # the landable one that arrived with this answer (it gets a row of its own)
+        check(6, asked == 1 and filled == 2 and problem is None,
+              f'run_once() asks once and fills the types ({asked}, {filled}, {problem})')
         check(7, calls and calls[0].startswith(deposits_spansh.API),
               f'the request goes to the dump API ({calls[0] if calls else "no call"})')
 
@@ -351,6 +353,110 @@ def main():
               f'no reserve in the answer: nothing written, no failure ({asked}, {written})')
         check(27, deposits_spansh.reserves_wanted(session) == [],
               'and the system is not asked again today')
+
+    # --- 11) 2.0.85: a system asked for brings EVERY landable body with it, not only the
+    # ones an upload already knew. Until 2.0.84 a planet nobody had mined had no row and
+    # could not be shown on the Deposits page at all.
+    with deposits_orm.SessionFactory() as session:
+        session.execute(__import__('sqlalchemy').delete(deposits_orm.Body))
+        session.execute(__import__('sqlalchemy').delete(deposits_orm.System))
+        for name in (deposits_spansh.KEY_DONE, deposits_spansh.KEY_LANDABLE):
+            session.execute(__import__('sqlalchemy').delete(deposits_orm.Setting)
+                            .where(deposits_orm.Setting.name == name))
+        session.commit()
+
+        system = deposits_orm.System(name='Amarak', address=9465973843377)
+        session.add(system)
+        session.flush()
+        # one known body (mined before), nothing else
+        session.add(deposits_orm.Body(name='Amarak B 1', system_id=system.id, journal_id=23))
+        session.commit()
+
+        opener, _ = opener_for(ANSWER)
+        asked, filled, problem = deposits_spansh.run_once(session, opener=opener)
+        names = sorted(b.name for b in session.scalars(
+            __import__('sqlalchemy').select(deposits_orm.Body)).all())
+        check('28a', names == ['Amarak A 2 a', 'Amarak B 1'],
+              f'the landable body nobody mined gets a row of its own ({names})')
+
+        added = session.scalar(__import__('sqlalchemy').select(deposits_orm.Body)
+                               .where(deposits_orm.Body.journal_id == 19))
+        check('28b', added.planet_class == 'Icy' and added.ground == 'icy'
+              and added.locations is None and added.landable is True,
+              f'with type, ground and landable ({added.planet_class}, {added.ground}, '
+              f'{added.locations}, {added.landable})')
+
+        stars = [b.name for b in session.scalars(__import__('sqlalchemy').select(deposits_orm.Body)
+                                                .where(deposits_orm.Body.landable.is_(False))).all()]
+        check('28c', not stars and session.scalar(
+            __import__('sqlalchemy').select(__import__('sqlalchemy').func.count())
+            .select_from(deposits_orm.Body)) == 2,
+              f'a star and a barycentre get no row ({stars})')
+
+        check('28d', deposits_spansh.wanted(session) == [],
+              'and the system is not asked again for them')
+
+    # an old system (rows without `landable`, from before 2.0.85) is asked once more, so its
+    # unmined landable bodies arrive - and then never again
+    with deposits_orm.SessionFactory() as session:
+        session.execute(__import__('sqlalchemy').delete(deposits_orm.Body))
+        session.execute(__import__('sqlalchemy').delete(deposits_orm.System))
+        for name in (deposits_spansh.KEY_DONE, deposits_spansh.KEY_LANDABLE):
+            session.execute(__import__('sqlalchemy').delete(deposits_orm.Setting)
+                            .where(deposits_orm.Setting.name == name))
+        session.commit()
+
+        system = deposits_orm.System(name='Amarak', address=9465973843377)
+        session.add(system)
+        session.flush()
+        session.add(deposits_orm.Body(name='Amarak B 1', system_id=system.id, journal_id=23,
+                                      planet_class='Icy', ground='icy', volcanism='x',
+                                      landable=None))
+        session.commit()
+        old = [address for address, _ in deposits_spansh.wanted(session)]
+        check('29a', old == ['9465973843377'],
+              f'a system from before the landable lookup is asked once more ({old})')
+
+        opener, _ = opener_for(ANSWER)
+        deposits_spansh.run_once(session, opener=opener)
+        after = [address for address, _ in deposits_spansh.wanted(session)]
+        check('29b', after == [], f'and not a second time ({after})')
+        landed = session.scalars(__import__('sqlalchemy').select(deposits_orm.Body)
+                                 .where(deposits_orm.Body.landable.is_(True))).all()
+        check('29c', len(landed) == 2, f'both landable bodies are there now ({len(landed)})')
+
+    # a system whose landable bodies arrive later (2.0.85): the level its old bodies carry is
+    # the answer for the new ones too - no second question to EDSM, and no empty reserve
+    with deposits_orm.SessionFactory() as session:
+        session.execute(__import__('sqlalchemy').delete(deposits_orm.Body))
+        session.execute(__import__('sqlalchemy').delete(deposits_orm.System))
+        for name in (deposits_spansh.KEY_DONE, deposits_spansh.KEY_LANDABLE,
+                     deposits_spansh.KEY_RESERVE_DONE):
+            session.execute(__import__('sqlalchemy').delete(deposits_orm.Setting)
+                            .where(deposits_orm.Setting.name == name))
+        session.commit()
+
+        system = deposits_orm.System(name='Sol', address=10477373803)
+        session.add(system)
+        session.flush()
+        session.add(deposits_orm.Body(name='Sol A 1', system_id=system.id, journal_id=1,
+                                      reserve='Common'))
+        session.add(deposits_orm.Body(name='Sol A 2', system_id=system.id, journal_id=2))
+        session.commit()
+
+        # asked today already (the old body got its level then)
+        deposits_spansh._set_reserve_done(session, {'Sol': '2026-12-20'})
+        session.commit()
+        import datetime as _dt2
+        today = _dt2.datetime(2026, 12, 20, 18, 0, tzinfo=_dt2.timezone.utc)
+        names = deposits_spansh.reserves_wanted(session, now=today)
+        session.commit()
+        levels = [b.reserve for b in session.scalars(
+            __import__('sqlalchemy').select(deposits_orm.Body)
+            .order_by(deposits_orm.Body.journal_id)).all()]
+        check('30a', names == [] and levels == ['Common', 'Common'],
+              f'a later body takes the system\'s known level, no second EDSM question '
+              f'({names}, {levels})')
 
     print()
     print(f'{ok_count}/{ok_count + len(fails)} - fails: {fails}')

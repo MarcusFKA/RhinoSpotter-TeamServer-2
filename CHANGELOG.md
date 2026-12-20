@@ -1,3 +1,31 @@
+## 2.0.85
+
+- **A system brings every landable body with it.** Until 2.0.84 a body got a row of its own
+  only when an upload carried a deposit for it: a planet nobody had mined did not exist for
+  the team server. Now the Spansh lookup (which already answered "which body is what") writes
+  every landable body of the system as a row - type, volcanism, ground, mining locations,
+  gravity, distance - so a system shows all its landable planets, not only the mined ones.
+  New column `body.landable` (DB 2.0.18) from Spansh's `isLandable`; a star, a gas giant or a
+  barycentre gets no row. Systems already in the database are asked once more (the memory
+  `spansh_landable_done` keeps that to one question per system).
+- **Bodies without a deposit are shown on the Deposits page.** Under each system the landable
+  bodies nobody has found anything on appear with their type, ground, volcanism, reserve,
+  gravity, distance and what the mining sheet says their ground yields - marked "no deposit",
+  with no table. The system's line counts them ("3 deposits · 5 without a deposit"). They are
+  listed in the plain list only: a search, a spotter, a state or a medal asks about deposits
+  and a body without one has none to match. Everybody else sees a body only when the account
+  has a name in that system (the main login sees all).
+- **The reserve level follows the new bodies.** A system whose landable bodies arrive later
+  takes the level its other bodies already carry - no second question to EDSM for the same
+  system.
+- **The number of waiting requests in the side bar.** "Requests" now carries the count of
+  registrations waiting for approval ("Requests (1)"), the same way "Deposits" carries the new
+  finds since 2.0.77. It is there only while somebody waits.
+- **Tests:** `e2e/spansh_e2e.py` 40/40 (new 28a-28d, 29a-29c for the landable bodies and the
+  once-more question, 30a for the inherited reserve level), `e2e/phase1_e2e.py` 67/67 (new
+  10b, 10c, 11b for the number behind "Requests"). Needs `python deposits_cli.py upgrade`
+  for `body.landable` (DB 2.0.17 -> 2.0.18).
+
 ## 2.0.84
 
 - **A new body in an answered system gets its type at once.** The Spansh memory (`setting`

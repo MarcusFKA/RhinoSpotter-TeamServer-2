@@ -86,6 +86,12 @@ class Body(Declarative_Base):
     # The system's reserve level as EDSM writes it (2.0.84): "Low", "Common", "Major",
     # "Depleted". Spansh has no such field; a system's reserve is the same for all its bodies.
     reserve:        Mapped[str | None] = mapped_column(String(20), nullable=True)
+
+    # Whether a body can be landed on (Spansh's `isLandable`, 2.0.85). None: not asked yet.
+    # Only landable bodies get a row of their own from the system lookup (deposits_spansh
+    # .fill_system): a body nobody has mined yet is shown on the Deposits page with its type,
+    # volcanism and reserve - the reason the column exists.
+    landable:       Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     locations:      Mapped[int | None] = mapped_column(Integer, nullable=True)
     gravity:        Mapped[float | None] = mapped_column(Float, nullable=True)
     distance:       Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -548,7 +554,7 @@ class Setting(Declarative_Base):
 
 # Release that last changed the schema: setting 'db_version', written by create_tables() and
 # upgrade. A db without it is from before 1.5.0.
-DB_VERSION = '2.0.17'
+DB_VERSION = '2.0.18'
 
 # Rigs a spot holds at most (RhinoSpotter's MAX_RIGS). A stored row above it is capped by
 # `upgrade`, and the server does not start until then (2.1.3).
@@ -592,6 +598,7 @@ ADDED_COLUMNS = (('body', 'planet_class', 'VARCHAR(60)'),
                  ('body', 'gravity', 'FLOAT'),
                  ('body', 'distance', 'FLOAT'),
                  ('body', 'reserve', 'VARCHAR(20)'),
+                 ('body', 'landable', 'BOOLEAN'),
                  ('commander', 'added_time', 'DATETIME'),
                  ('commander', 'gets_blacklisted', 'BOOLEAN'),
                  ('upload_token', 'label', 'VARCHAR(60)'),

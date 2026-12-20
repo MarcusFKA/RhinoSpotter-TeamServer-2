@@ -780,10 +780,23 @@ def _new_count(since=None):
         return 0
 
 
+def _waiting_requests():
+    """How many registrations wait for an admin's approval - the number behind "Requests" in
+    the side bar (2.0.85). 0 when the question cannot be answered or the page is not there."""
+    try:
+        with deposits_orm.SessionFactory() as session:
+            return session.scalar(
+                sa.select(sa.func.count(deposits_orm.Account.id))
+                .where(deposits_orm.Account.approved_time.is_(None),
+                       deposits_orm.Account.name != deposits_orm.ACCOUNT_SYSTEM[1])) or 0
+    except Exception:
+        return 0
+
+
 def _marked_off(links):
     """The side bar with `(off)` behind Discord while its integration is switched off, so the way
-    back to the switch stays visible (2.0.66), and the count of new finds behind "Deposits"
-    (2.0.77)."""
+    back to the switch stays visible (2.0.66), the count of new finds behind "Deposits"
+    (2.0.77) and the count of waiting registrations behind "Requests" (2.0.85)."""
     import deposits_discord
 
     # The moment comes from _NEW_SINCE while find() draws the page (set before it marks the
@@ -792,6 +805,11 @@ def _marked_off(links):
     count = _new_count(_NEW_SINCE.get()) if any(href == '/deposits' for href, _ in links) else 0
     if count:
         links = tuple((href, f'{label} ({count})' if href == '/deposits' else label)
+                      for href, label in links)
+
+    waiting = _waiting_requests() if any(href == '/requests' for href, _ in links) else 0
+    if waiting:
+        links = tuple((href, f'{label} ({waiting})' if href == '/requests' else label)
                       for href, label in links)
 
     try:
@@ -4174,10 +4192,73 @@ def _body_block(system_name, body, deposits, back, open_all, best, hidden):
             f'<div class="scroll"><table class="spots">{header}{rows}</table></div></details>')
 
 
-def _system_block(name, deposits, back, open_all, best, hidden):
+def _empty_bodies(session, hidden, main):
+    """{system name: [Body, ...]} - the landable bodies with no deposit on them at all (2.0.85).
+
+    A deposit in a blacklisted system is not shown, so a body whose only deposits sit in such
+    a system would look empty; the system's badge keeps it apart. The main login sees every
+    body; everybody else sees a body only when the account has a name on the system: a body
+    with no deposit has no sharing to ask, and a system nobody of the account has ever found
+    anything in is none of its business.
+    """
+    Body, Deposit = deposits_orm.Body, deposits_orm.Deposit
+
+    taken = {body_id for (body_id,) in session.execute(
+        sa.select(Deposit.body_id).distinct()).all()}
+
+    statement = (sa.select(Body).join(deposits_orm.System, Body.system_id == deposits_orm.System.id)
+                 .where(Body.landable.is_(True)))
+    if not main:
+        names = _my_names(session, _ACCOUNT_ID.get(), main=False)
+        if not names:
+            return {}
+        mine = (sa.select(deposits_orm.System.name)
+                .join(Deposit, Deposit.system_id == deposits_orm.System.id)
+                .where(Deposit.commander_id.in_([c.id for c in names])).distinct())
+        statement = statement.where(deposits_orm.System.name.in_(mine))
+
+    out = {}
+    for body in session.scalars(statement.order_by(Body.name)).all():
+        if body.id in taken:
+            continue
+        system = session.get(deposits_orm.System, body.system_id)
+        if system is None or not system.name:
+            continue
+        out.setdefault(system.name, []).append(body)
+
+    return out
+
+
+def _empty_body_block(body, open_all, hidden):
+    """A landable body with no deposit at all (2.0.85): its type, ground, volcanism, reserve,
+    gravity and distance, how many mining locations it has, and what the sheet says the ground
+    yields - the same head as _body_block, only without a table underneath."""
+    kind = body.planet_class
+    ground = deposits_grounds.ground_of(body)
+    ground_text = deposits_grounds.label(ground)
+    if ground_text and ground_text != kind:
+        kind = f'{kind} · {ground_text}' if kind else ground_text
+    spots = (f'{body.locations:,} mining location'
+             f'{"" if body.locations == 1 else "s"}' if body.locations else '')
+    badge = '<span class="badge off">BLACKLISTED</span>' if (hidden
+                                                             and body.system_id in hidden) else ''
+
+    return (f'<details class="body"{" open" if open_all else ""}>'
+            f'<summary><b>{_e(body.name)}</b>'
+            f'{f"<span class=\'ground\'>{_e(kind)}</span>" if kind else ""}'
+            f'{f"<span class=\'dim\'>{_e(spots)}</span>" if spots else ""}'
+            f'{_body_facts(body)}'
+            f'<span class="mono dim">no deposit</span>{badge}</summary>'
+            f'{_yield_block(body)}'
+            f'<p class="dim" style="padding:6px 16px">No deposit spotted on this body yet.</p>'
+            f'</details>')
+
+
+def _system_block(name, deposits, back, open_all, best, hidden, empty=()):
     """A folded system on the Deposits page: medal of its best spot (`best`: _best_rigs),
     count, first 4 materials, and one fold per body with its own table. `hidden`: ids of
-    blacklisted systems."""
+    blacklisted systems. `empty`: the system's landable bodies nobody has a deposit on yet
+    (2.0.85) - they get a fold of their own, without a table."""
     key, direction = _SORT.get(), (_DIR.get() or 'asc')
     sort_value = SORT_KEYS[key][1] if key else None
     deposits.sort(key=lambda d: ((sort_value(d) if sort_value else 0), d.body.name,
@@ -4193,6 +4274,8 @@ def _system_block(name, deposits, back, open_all, best, hidden):
     summary += ''.join(f' · {_e(m)}' for m in materials[:4])
     if len(materials) > 4:
         summary += ' · ...'
+    if empty:
+        summary += f' · {len(empty)} without a deposit'
 
     # System -> body -> its deposits: a second fold, so a system with many bodies stays short.
     bodies = {}
@@ -4202,6 +4285,10 @@ def _system_block(name, deposits, back, open_all, best, hidden):
     inner = ''.join(_body_block(name, rows[0].body, rows, back, open_all, best, hidden)
                     for _, rows in sorted(bodies.items(),
                                           key=lambda item: item[1][0].body.name.lower()))
+    # the bodies of the system that have no deposit at all: listed, so a planet nobody has
+    # mined yet is visible with its type, volcanism and reserve (2.0.85)
+    inner += ''.join(_empty_body_block(body, open_all, hidden)
+                     for body in sorted(empty, key=lambda b: b.name.lower()))
 
     ids = {d.system_id for d in deposits}
     most = max((rigs for place, rigs in best.items() if place[0] in ids), default=0)
@@ -4485,9 +4572,21 @@ def find(request: fastapi.Request, q: str = '', commander: str = '', state: str 
         for d in rows:
             systems.setdefault(d.system.name if d.system else '(no system)', []).append(d)
 
+        # Landable bodies nobody has a deposit on (2.0.85). Only with the plain list: a search,
+        # a state, a spotter or a medal asks about deposits, and a body without one has none to
+        # match. A body without a row of its own is a row, too - it just has nothing to show.
+        empty = {}
+        if not (q or commander or state or since or medal or only_new):
+            empty = _empty_bodies(session, hidden, _is_main())
+
         open_all = bool(q or commander or since or medal or state in ('depleted', 'deleted'))
-        lines = ''.join(_system_block(name, systems[name], back, open_all, best, hidden)
+        lines = ''.join(_system_block(name, systems[name], back, open_all, best, hidden,
+                                      empty.get(name, ()))
                         for name in sorted(systems, key=str.lower))
+        # a system where nobody has a deposit yet: the bodies come first, the system with them
+        lines += ''.join(_system_block(name, [], back, open_all, best, hidden, bodies)
+                         for name, bodies in sorted(empty.items(), key=lambda item: item[0].lower())
+                         if name not in systems)
         lines = lines or '<p class="dim" style="padding:12px 16px">Nothing found.</p>'
 
     capped = ''

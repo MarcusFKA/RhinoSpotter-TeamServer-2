@@ -145,10 +145,15 @@ def main():
     check(9, 'Log in' in after and 'Control room' not in after and 'team server' in after,
           'a request cannot log in before approval (the start page offers the way in)')
 
-    # --- 10) the admin sees the request
+    # --- 10) the admin sees the request - and the side bar carries its number (2.0.85)
     status, requests_page = call(admin_op, '/requests')
     check(10, status == 200 and 'CMDR Neu' in requests_page and 'WAITING' in requests_page,
           'the request is listed for the admin')
+    check('10b', '>Requests (1)</a>' in requests_page,
+          'the side bar counts the waiting request behind "Requests" (2.0.85)')
+    status, home_page = call(admin_op, '/home')
+    check('10c', 'href="/requests">Requests (1)</a>' in home_page,
+          'the same number on every page of the admin side bar')
 
     # --- 11) approve
     found = re.search(r'/requests/(\d+)/approve', requests_page)
@@ -157,6 +162,8 @@ def main():
     status2, requests_after = call(admin_op, '/requests')
     check(11, status == 200 and 'CMDR Neu' not in requests_after,
           f'approve removes it from the waiting list ({account_id})')
+    check('11b', '>Requests</a>' in requests_after and 'Requests (1)' not in requests_after,
+          'and the number behind "Requests" is gone with it (2.0.85)')
 
     # --- 12) now the login works and the commander sees its own profile
     jar, commander = client()
