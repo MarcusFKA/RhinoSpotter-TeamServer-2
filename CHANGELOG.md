@@ -1,3 +1,19 @@
+## 2.0.87
+
+- **Every shared find reaches the webhook, not just the first.** `send_webhooks` had a quiet
+  brake of 30 s per webhook and kind (`_quiet`, `QUIET_S`) against Discord's rate limit - and it
+  swallowed the news: sharing several finds at once (or two finds in the same half minute) let
+  only the first message through, the rest were skipped as "too soon". The brake now applies to
+  a digest only (one message for many finds, `kind == 'on_digest'`); a find's own message
+  (`on_new`) always goes out. Probed: three shares in a row -> three messages; a digest still
+  sends once per 30 s.
+- **The daily summary has a sender again.** `send_digests()` existed and was tested, and no
+  thread ever called it: in the running server nothing sent the digest, however due it was.
+  New `deposits_discord.start_digest()` / `stop_digest()` with `_digest_loop` (looks every
+  `DIGEST_WAIT_S` = 60 s, `digest_due()` decides), started in the lifespan of
+  `deposits_server` next to the Spansh thread. Probed: the thread calls `send_digests` on its
+  own; suites: discord 31/31, phase1 67/67, sharing 65/65, requests 36/36, spansh 40/40.
+
 ## 2.0.86
 
 - **A plain commander gets the groups page back.** 2.0.83 opened `/groups` to every login

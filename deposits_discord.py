@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import secrets
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -841,7 +842,7 @@ def post_webhook(url, text, username='RhinoSpotter'):
                             'allowed_mentions': {'parse': []}})
 
 
-def send_webhooks(session, group_id, kind, text, quiet=QUIET_S):
+def send_webhooks(session, group_id, kind, text, quiet=None):
     """Send `text` to the group's webhooks that ask for `kind` -> how many went out.
 
     Called from the server inside WRITE_LOCK (a webhook answers in a second, and Discord
@@ -853,13 +854,20 @@ def send_webhooks(session, group_id, kind, text, quiet=QUIET_S):
     if not webhooks_on(session):
         return 0
 
+    # 2.0.87: the quiet brake (QUIET_S, 30 s) was meant for bursts, but it swallowed the news
+    # itself: a share of several finds at once (or two finds in the same half minute) had only
+    # the first one reach Discord. Only a digest, which is one message for many finds, still
+    # passes `quiet`; a single find's message always goes out.
+    if quiet is None:
+        quiet = QUIET_S if kind == 'on_digest' else 0
+
     hooks = [hook for hook in webhooks(session, group_id) if getattr(hook, kind, False)]
     sent = 0
     for hook in hooks:
         url = webhook_url(session, hook)
         if not url:
             continue
-        if not _quiet(group_id, hook.id, kind, quiet):
+        if quiet and not _quiet(group_id, hook.id, kind, quiet):
             continue
         status, answer = post_webhook(url, text)
         if status not in (200, 204):
@@ -1138,3 +1146,41 @@ def send_digests(session, now=None, quiet=0):
     logger.info(f'discord: digest for {day} sent to {sent} group(s)')
 
     return sent
+
+
+# --- the daily summary's own thread (2.0.87) ------------------------------------------------
+# Until 2.0.87 send_digests() had no caller at all: the digest was due, the page offered the
+# time, the tests called the function by hand - and in the running server nothing ever sent
+# it. The thread looks every DIGEST_WAIT_S seconds; digest_due() says whether today's summary
+# is still to be sent (its own switch, the time, and the day already done).
+DIGEST_WAIT_S = 60
+_DIGEST_STARTED = threading.Event()
+_DIGEST_STOP = threading.Event()
+
+
+def start_digest():
+    """Start the daily summary's thread once per process (from the lifespan)."""
+    if _DIGEST_STARTED.is_set():
+        return None
+
+    _DIGEST_STARTED.set()
+    thread = threading.Thread(target=_digest_loop, name='digest', daemon=True)
+    thread.start()
+
+    return thread
+
+
+def stop_digest():
+    _DIGEST_STOP.set()
+
+
+def _digest_loop():
+    while not _DIGEST_STOP.is_set():
+        try:
+            with deposits_orm.SessionFactory() as session:
+                send_digests(session)
+        except Exception:
+            # The thread must outlive a broken row or a locked db: the digest is a nicety.
+            logger.exception('discord: digest failed')
+
+        _DIGEST_STOP.wait(DIGEST_WAIT_S)

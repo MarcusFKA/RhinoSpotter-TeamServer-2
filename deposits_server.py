@@ -130,6 +130,7 @@ async def _lifespan(_app):
     threading.Thread(target=_returns, name='returns', daemon=True).start()
     threading.Thread(target=_update_check, name='update-check', daemon=True).start()
     deposits_spansh.start()
+    deposits_discord.start_digest()
     deposits_admin.start()
 
     yield
