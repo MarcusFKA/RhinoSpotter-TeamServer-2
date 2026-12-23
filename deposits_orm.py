@@ -579,6 +579,40 @@ class Seen(Declarative_Base):
     rev:            Mapped[int] = mapped_column(Integer, nullable=False, index=True)
 
 
+class MapSet(Declarative_Base):
+    """A commander's driven ground on one body (plugin 9.0.0 team maps, original 2.6.0): every
+    drive point of their maps there, and the centre + border of each mining location they set one
+    on. One row per commander and body; a new upload replaces it. A centre at a body + location
+    belongs to the first commander who sent one (store_map_set)."""
+    __tablename__ = 'map_set'
+    __table_args__ = (sqlalchemy.UniqueConstraint('commander_id', 'body_id'),)
+
+    id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    system_id:      Mapped[int | None] = _restrict("system.id")
+    system:         Mapped["System | None"] = relationship("System", foreign_keys=[system_id])
+    body_id:        Mapped[int | None] = _restrict("body.id", index=False)
+    body:           Mapped["Body | None"] = relationship("Body", foreign_keys=[body_id])
+    commander_id:   Mapped[int | None] = _restrict("commander.id", index=False)
+    commander:      Mapped["Commander | None"] = relationship("Commander",
+                                                              foreign_keys=[commander_id])
+
+    # JSON [[lat, lon], ...], 6 decimals; "[]" on a deleted set.
+    points:         Mapped[str] = mapped_column(sqlalchemy.Text, nullable=False)
+    # JSON [{"location", "center": [lat, lon], "border_m"}, ...]: only those this commander owns.
+    centres:        Mapped[str] = mapped_column(sqlalchemy.Text, nullable=False)
+
+    # The plugin's saved_at of the set; naive UTC.
+    saved_time:     Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
+    uploaded_time:  Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
+    # Set by the admin's Delete (page Maps); the row stays for the download.
+    deleted_time:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+
+    # Map rev of the first upload, never changed: the order plugins paint sets in (earlier wins).
+    first_rev:      Mapped[int] = mapped_column(Integer, nullable=False)
+    # Own counter (map_rev), not deposit.rev or seen.rev.
+    rev:            Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+
+
 class Setting(Declarative_Base):
     """Server-wide values kept in the db (and its backups): token_secret, db_version."""
     __tablename__ = 'setting'
@@ -588,7 +622,7 @@ class Setting(Declarative_Base):
 
 # Release that last changed the schema: setting 'db_version', written by create_tables() and
 # upgrade. A db without it is from before 1.5.0.
-DB_VERSION = '2.0.19'
+DB_VERSION = '2.0.20'
 
 # Rigs a spot holds at most (RhinoSpotter's MAX_RIGS). A stored row above it is capped by
 # `upgrade`, and the server does not start until then (2.1.3).

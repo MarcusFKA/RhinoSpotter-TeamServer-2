@@ -1,3 +1,42 @@
+## 2.0.90
+
+**Team maps** (original 2.6.0, 3.0.0 and 3.0.1, plugin 9.0.0): a commander's driven ground on one
+body and the centre + border of each mining location they set one on. Database 2.0.20 (new table
+`map_set`, `deposits_cli.py upgrade`; the update runs it).
+
+- **`/submit` takes `"maps"`** beside `"deposits"`: a list of sets, each with `system`, `body`,
+  `points` (`[lat, lon]`, rounded to 6 decimals, 1..`MAX_POINTS` 4000; `[]` is refused - only the
+  admin deletes a set), `centres` (`location` 1..999, `center`, `border_m` up to 20000) and
+  `saved_at`. Unknown keys ignored, a bad set skipped, the rest stored. `"maps"` not a list or
+  `"maps_after"` not an integer never fails a request. Over `MAX_BATCH` (50) sets: 413.
+- **The 200 answer names `"features": ["seen", "seen_owner", "maps"]`** - a plugin 9.0.0 sends
+  `"maps"` only then.
+- **One row per commander and body in `map_set`** (`deposits_orm.MapSet`), on its own counter
+  `map_rev` (`deposits_util.top_map_rev`): a new upload replaces the row and takes the next rev,
+  `first_rev` never changes (the order plugins paint sets in). A resend is no change, an older
+  `saved_at` is ignored.
+- **A centre belongs to the first commander who sent one** (`store_map_set`, `_owned_centres`): a
+  centre at a body + location where another live set has one is dropped and counted in
+  `map_counts.centres_skipped`; a disabled or deleted commander owns none.
+- **A set the admin deleted stays deleted**: a resend is `skipped`, the row keeps `deleted_time`.
+- **Download:** `maps_after` gives the sets after that rev, at most `MAP_PAGE` (50) and
+  `MAP_PAGE_CHARS` (200 000) characters of points + centres (at least one set), with `map_rev`,
+  `maps_more` and `maps`; `"deleted": true` only on a deleted set (left out of a full download),
+  `"mine": true` only on the asker's own; blacklisted systems as for deposits.
+- **`MAP_SETS_PER_DAY`** (default 1000): more new sets than that in 24 h answers 429 for the batch.
+- **Page `/maps`** (admin side bar below Deposits; `PAGE_NEEDS`/`NAV_NEEDS`: `NEEDS_ADMIN`): the
+  sets per system, folded, with body, commander, points, saved, uploaded and a Delete per set; the
+  newest 20 uploads without a search (`NEWEST`), a search by system, body or commander shows the
+  rest up to `LIST_MAX`; Delete marks the set deleted with a new map rev and `[]` points/centres.
+- **Control room**: the cards **Bodies** (bodies with a live deposit, hover text) and **PML Maps**
+  (live map sets, links to `/maps`) - `_home_counts` returns all five values.
+- **Suite `e2e/map_runner.py`** (24 checks, own server and db under `e2e/out/map_e2e/`, no network):
+  features, rounding, resend, changed set and `first_rev`, older `saved_at`, another commander's
+  centre, `[]` refused, download with `mine`, bad set, bad `maps`/`maps_after`, 413, 429, the Maps
+  page and its Delete, the control-room cards. Probed on a copy of the production db: `upgrade`
+  creates `map_set` and takes `db_version` 2.0.18 -> 2.0.20, deposits untouched. Suites: phase1
+  67/67, sharing 65/65, requests 36/36, discord 31/31, spansh 40/40, seen 24/24.
+
 ## 2.0.89
 
 **Seen materials** (original 2.5.0 and 2.5.2, plugin 8.7.3): a commander's materials seen at a

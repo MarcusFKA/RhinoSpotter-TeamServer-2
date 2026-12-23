@@ -14,6 +14,7 @@ import datetime
 import hashlib
 import html
 import ipaddress
+import json
 import logging
 import math
 import os
@@ -430,8 +431,8 @@ LOGO = ('<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#f0
 
 NAV = (('/home', 'Control room'), ('/maintenance', 'Maintenance'),
        ('/commanders', 'Commanders'), ('/accounts', 'Accounts'),
-       ('/groups', 'Groups'), ('/deposits', 'Deposits'), ('/statistics', 'Statistics'),
-       ('/requests', 'Requests'),
+       ('/groups', 'Groups'), ('/deposits', 'Deposits'), ('/maps', 'Maps'),
+       ('/statistics', 'Statistics'), ('/requests', 'Requests'),
        ('/invitations', 'Invitations'), ('/home#backups', 'Backups'), ('/audit', 'Audit log'),
        ('/blacklist', 'Blacklist'), ('/discord', 'Discord'), ('/me', 'My profile'))
 
@@ -731,6 +732,18 @@ def _when(moment):
     return '' if moment is None else f'{moment:%Y-%m-%d %H:%M} UTC'
 
 
+NEWEST = 20      # Maps page without a search: the newest uploads (original 3.0.1)
+
+
+def _heads(*names):
+    """Head row of a table. (Original 3.0.1.)"""
+    return '<tr>' + ''.join(f'<th scope="col">{name}</th>' for name in names) + '</tr>'
+
+
+def _name_of(row):
+    return row.name if row is not None else ''
+
+
 def _plural(count, word):
     """'1 deposit', '2 deposits'."""
     return f'{count} {word}{"s" if count != 1 else ""}'
@@ -767,7 +780,7 @@ NEEDS_ANY = 'any'            # everyone with a session
 NAV_NEEDS = {'/home': NEEDS_MAIN, '/maintenance': NEEDS_MAIN,
              '/commanders': NEEDS_ADMIN, '/accounts': NEEDS_ADMIN,
              '/groups': NEEDS_ADMIN, '/deposits': NEEDS_SPOTTER,
-             '/statistics': NEEDS_ADMIN,
+             '/statistics': NEEDS_ADMIN, '/maps': NEEDS_ADMIN,
              '/requests': NEEDS_ADMIN, '/invitations': NEEDS_ADMIN, '/home#backups': NEEDS_MAIN,
              '/audit': NEEDS_ADMIN, '/blacklist': NEEDS_MAIN, '/discord': NEEDS_MAIN,
              '/me': NEEDS_ANY}
@@ -795,6 +808,8 @@ PAGE_NEEDS = {
     '/deposits': NEEDS_SPOTTER,
     # Statistics shows the team's spots (numbers only, no locations): admin pages only (2.0.88).
     '/statistics': NEEDS_ADMIN,
+    # Maps shows the shared ground of every commander (3.0.0/3.0.1): admin pages only.
+    '/maps': NEEDS_ADMIN,
     '/groups/webhooks': NEEDS_COMMANDER,
 }
 
@@ -1202,7 +1217,8 @@ def _stamp(moment):
 
 
 def _home_counts(session):
-    """(live deposits, deleted ones, newest upload time) for the control room."""
+    """(live deposits, deleted ones, newest upload time, bodies with a live deposit, live map
+    sets) for the control room. The last two: original 3.0.1."""
     Deposit = deposits_orm.Deposit
     count = sa.func.count(Deposit.id)
 
@@ -1215,7 +1231,15 @@ def _home_counts(session):
     statement = sa.select(sa.func.max(Deposit.uploaded_time))
     newest = session.scalar(statement)
 
-    return live, deleted, newest
+    statement = (sa.select(sa.func.count(sa.distinct(Deposit.body_id)))
+                 .where(Deposit.deleted_time.is_(None)))
+    bodies = session.scalar(statement)
+
+    MapSet = deposits_orm.MapSet
+    statement = sa.select(sa.func.count(MapSet.id)).where(MapSet.deleted_time.is_(None))
+    maps = session.scalar(statement)
+
+    return live, deleted, newest, bodies, maps
 
 
 def _crew(session):
@@ -1683,7 +1707,7 @@ def _start_page():
     the site files) - a visitor without a session must find a page here, never a redirect to the
     login (2.0.68)."""
     with deposits_orm.SessionFactory() as session:
-        _, _, newest = _home_counts(session)
+        _, _, newest, _, _ = _home_counts(session)
 
     if newest:
         fresh = f'<p class="foot">Newest upload: {newest:%Y-%m-%d %H:%M} UTC</p>'
@@ -1728,7 +1752,7 @@ def control_room(spots: str = ''):
     edges = _spot_edges(span, now)
 
     with deposits_orm.SessionFactory() as session:
-        live, deleted, newest = _home_counts(session)
+        live, deleted, newest, bodies, maps = _home_counts(session)
         commanders, _, _ = _crew(session)
         spot_counts = _spot_counts(session, edges)
         finds = deposits_stats.latest(session, now)
@@ -1769,6 +1793,10 @@ def control_room(spots: str = ''):
 <div class="cards" aria-label="Status">
 <div class="card stat"><span class="label">Deposits</span>
 {deposit_counts}</div>
+<div class="card stat" title="Number of bodies we have spots on"><span class="label">Bodies</span>
+<span class="big" id="bodies">{bodies}</span></div>
+<div class="card stat"><span class="label">PML Maps</span>
+<a class="big" id="maps" href="/maps">{maps}</a></div>
 <div class="card stat"><span class="label">Commanders</span>
 <a class="big" href="/commanders">{active}</a>
 <span class="dim">active · {len(commanders) - active} disabled</span></div>
@@ -1804,6 +1832,110 @@ def _share_row(spots):
 
     return (f'<li><span>{_e(spots.material)}</span><b>{sum(spots.rigs[1:])}</b>'
             f'<span class="parts" role="img" aria-label="{", ".join(said)}">{parts}</span></li>')
+
+
+def _maps_statement(q, commander, limit):
+    """Map sets whose system or body name holds `q`, shared by `commander` (name part), newest
+    upload first, at most `limit`. (Original 3.0.1.)"""
+    MapSet, Body = deposits_orm.MapSet, deposits_orm.Body
+    statement = (sa.select(MapSet).join(MapSet.body).outerjoin(MapSet.system)
+                 .outerjoin(MapSet.commander).order_by(MapSet.uploaded_time.desc())
+                 .limit(limit))
+    if q:
+        like = f'%{q}%'
+        statement = statement.where(sa.or_(Body.name.ilike(like),
+                                           deposits_orm.System.name.ilike(like)))
+    if commander:
+        statement = statement.where(deposits_orm.Commander.name.ilike(f'%{commander}%'))
+
+    return statement
+
+
+def _map_row(row, back):
+    """One table row of the Maps page; a Delete form unless already deleted. (Original 3.0.0.)"""
+    if row.deleted_time:
+        action = f'deleted {_e(_when(row.deleted_time))}'
+    else:
+        action = (f'<form method="post" action="/maps/{row.id}/delete">'
+                  f'<input type="hidden" name="back" value="{_e(back)}">'
+                  f'<button class="danger">Delete</button></form>')
+
+    points = len(json.loads(row.points))
+
+    return (f'<tr{" class=dim" if row.deleted_time else ""}>'
+            f'<td>{_e(_name_of(row.body))}</td><td>{_e(_name_of(row.commander))}</td>'
+            f'<td class="mono">{points}</td>'
+            f'<td class="mono">{_e(_when(row.saved_time))}</td>'
+            f'<td class="mono">{_e(_when(row.uploaded_time))}</td><td>{action}</td></tr>')
+
+
+def _map_block(name, rows, back, open_all):
+    """A folded system on the Maps page: count of live sets and drive points, their table.
+    (Original 3.0.1.)"""
+    rows.sort(key=lambda r: (_name_of(r.body), _name_of(r.commander)))
+    live = [r for r in rows if r.deleted_time is None]
+    summary = (f'{_plural(len(live), "map")} · '
+               f'{_plural(sum(len(json.loads(r.points)) for r in live), "point")}')
+    if len(rows) > len(live):
+        summary += f' · {len(rows) - len(live)} deleted'
+    header = _heads('Body', 'Shared by', 'Points', 'Saved', 'Uploaded', '')
+    lines = ''.join(_map_row(r, back) for r in rows)
+
+    return (f'<details class="sys"{" open" if open_all else ""}>'
+            f'<summary><b>{_e(name)}</b><span class="mono dim">{summary}</span></summary>'
+            f'<div class="scroll"><table class="spots">{header}{lines}</table></div></details>')
+
+
+@app.get('/maps')
+def maps_page(q: str = '', commander: str = ''):
+    """The Maps page (original 3.0.0/3.0.1): what each commander shares per body, the newest 20
+    without a search, a Delete per set. Rule: NEEDS_ADMIN (PAGE_NEEDS and NAV_NEEDS)."""
+    with deposits_orm.SessionFactory() as session:
+        limit = LIST_MAX if q or commander else NEWEST
+        statement = _maps_statement(q, commander, limit)
+        rows = session.scalars(statement).all()
+        systems = {}
+        for row in rows:
+            systems.setdefault(_name_of(row.system) or '(no system)', []).append(row)
+        back = '/maps?' + urllib.parse.urlencode({'q': q, 'commander': commander})
+        blocks = ''.join(_map_block(name, systems[name], back, bool(q or commander))
+                         for name in sorted(systems, key=str.lower))
+
+    blocks = blocks or '<p class="dim" style="padding:12px 16px">Nothing found.</p>'
+    capped = ''
+    if len(rows) == limit == NEWEST:
+        capped = (f'<p class="dim" id="capped">The newest {NEWEST} shown: search by system, '
+                  f'body or commander for the rest.</p>')
+    elif len(rows) == limit:
+        capped = f'<p class="bad">Only the newest {LIST_MAX} shown: narrow the search.</p>'
+
+    return _page('Maps', f"""
+<form method="get" action="/maps" class="acts">
+<label for="q" class="dim">System or body</label><input id="q" name="q" value="{_e(q)}">
+<label for="by" class="dim">Shared by</label>
+<input id="by" name="commander" value="{_e(commander)}"><button class="primary">Find</button>
+</form>
+<p class="dim">{_plural(len(systems), "system")}, {_plural(len(rows), "map")}: the driven ground
+each commander shares per body (plugin 9.0.0). A deleted map leaves every teammate's next download
+and a resend from that commander does not bring it back. Undo: restore a backup.</p>{capped}
+<div class="panel">{blocks}</div>""", '/maps')
+
+
+@app.post('/maps/{map_id}/delete')
+def delete_map(request: fastapi.Request, map_id: int, back: str = fastapi.Form('/maps')):
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        row = session.get(deposits_orm.MapSet, map_id)
+        if row is None:
+            raise fastapi.HTTPException(404)
+
+        if row.deleted_time is None:
+            row.deleted_time = _now()
+            row.points = row.centres = '[]'
+            row.rev = deposits_util.top_map_rev(session) + 1
+            session.commit()
+            _log(f'map {map_id} deleted')
+
+    return _back(back if back.startswith('/maps') else '/maps')
 
 
 @app.get('/statistics')

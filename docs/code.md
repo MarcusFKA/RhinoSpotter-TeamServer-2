@@ -45,7 +45,9 @@ answer with `changes` (download).
 Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is logged in), `System` (by `address`, name not unique), `Body` (per system, by `journal_id`),
 `Material`, `Density`, `Amount`, `Terrain`, `Role`, `Commander`, `ImportState`,
 `Deposit` (one row per deposit), `Blacklist` (systems in no download), `UploadToken`, `Setting`,
-`Seen` (2.0.89, original 2.5.0: one row per commander, body, location, material of a seen set).
+`Seen` (2.0.89, original 2.5.0: one row per commander, body, location, material of a seen set),
+`MapSet` (2.0.90, original 2.6.0: one row per commander and body; `points` and `centres` as JSON,
+`first_rev`, own `rev`).
 
 
 ## deposits_server
@@ -55,7 +57,16 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `submit(data)` | POST /submit: check, authenticate, rate limit, store, answer counts + token + rev or download page |
 | `health()` | GET /health: `{"status": "ok"}`, no key |
 | `limit_body` | middleware: 411 without Content-Length, 413 over `MAX_BODY`, before the body is read |
-| `_check_request(data)` | the request's own fields: `access_key` (whitespace around it trimmed), `deposits`, `after`, `features`, `seen`, `seen_after`; 401 / 400 / 413 (`seen`/`seen_after` never fail: not a list / not an integer is logged and read as not sent) |
+| `_check_request(data)` | the request's own fields: `access_key` (whitespace around it trimmed), `deposits`, `after`, `features`, `seen`, `seen_after`, `maps`, `maps_after`; 401 / 400 / 413 (`seen`/`seen_after`/`maps`/`maps_after` never fail: not a list / not an integer is logged and read as not sent) |
+| `clean_map_set(entry)` | one posted map set -> fields dict, or None + reason (2.0.90, original 2.6.0). `points` `[]` is refused (only the admin deletes); unknown keys ignored |
+| `_lat_lon(value)` | `[lat, lon]` rounded to 6 decimals, or None when not two numbers in -90..90, -180..180 |
+| `_clean_centres(centres)` | centres sorted by `location`: `location` 1..999 unique, `center`, `border_m` up to `MAX_BORDER_M` (20 000) |
+| `store_map_set(session, commander, fields, now)` | this commander's set on one body replaces their row: new rev, `first_rev` kept; a centre another live set owns is dropped; a set the admin deleted stays `skipped` |
+| `_owned_centres(session, body, commander)` | {location: owner name} of the live centres of other commanders' sets on that body; a disabled or deleted commander owns none |
+| `_store_maps(session, commander, maps, counts, now)` | `clean_map_set` + `store_map_set` per set, adds to `map_counts` (`centres_skipped`), returns new sets |
+| `map_changes(session, commander_id, after)` | map download page: sets with `rev > after`, at most `MAP_PAGE` (50) and `MAP_PAGE_CHARS` (200 000) characters of points + centres, at least one; `maps_more`; deleted sets only past a full download's start (`_map_full`); blacklist as for deposits |
+| `_map_entry(row, commander_id)` | one map set as the download sends it; `"mine"` only on the asker's own, `"deleted"` only on a deleted one; carries `first_rev` |
+| `_map_sets_today(session, commander, now)` | map sets this commander uploaded for the first time in the last 24 h (`MAP_SETS_PER_DAY`, 429) |
 | `clean_seen(entry)` | one posted seen set -> fields dict, or None + reason (2.0.89, original 2.5.0). Unknown keys ignored |
 | `_place(entry)` | `system`, `body`, `system_address`, `body_id`, `saved_at` of a seen set; `saved_at` within 2014-12-16 .. now + 24 h |
 | `store_seen(session, commander, fields, now)` | this commander's set at one location replaces the stored one: add, `deleted_time`, back; each change takes the next seen rev; a location with live rows of another commander is skipped (original 2.5.2) |
@@ -64,7 +75,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `seen_changes(session, commander_id, after)` | seen download page: rows with `rev > after`, at most `PAGE`, `seen_more`; deleted rows with `"deleted"` only past a full download's start (`_seen_full`); blacklist as for deposits |
 | `_seen_entry(row, commander_id)` | one seen row as the download sends it; `"mine"` only on the asker's own |
 | `_seen_today(session, commander, now)` | seen rows this commander added in the last 24 h (`SEEN_PER_DAY`, 429) |
-| `FEATURES` | `['seen', 'seen_owner']` sent in every 200 (original 2.5.0); a plugin 8.7.3 sends `seen` only then |
+| `FEATURES` | `['seen', 'seen_owner', 'maps']` sent in every 200 (original 2.5.0, 2.6.0); a plugin 8.7.3 sends `seen` only then, 9.0.0 sends `maps` |
 | `_over_rate(commander_id)` | True after `RATE_PER_MIN` requests in 60 s |
 | `_write_batch(...)` | under `WRITE_LOCK`: re-check the commander, store every entry, daily limit (429), issue token, commit or roll back the whole batch |
 | `_new_today(session, commander, now)` | fresh new deposits of this commander in the last 24 h |
@@ -127,6 +138,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `blacklisted_systems(session, entry_id)` | ids of the system rows the blacklist hides, by name (any case) or address; the one filter of every download |
 | `top_rev(session)` | highest `rev`, 0 for none |
 | `top_seen_rev(session)` | highest `seen.rev`, 0 for none (2.0.89, original 2.5.0) |
+| `top_map_rev(session)` | highest `map_set.rev`, 0 for none (2.0.90, original 2.6.0) |
 | `next_rev(session)` | `top_rev` + 1; caller holds `WRITE_LOCK` |
 | `backup(keep)` | copy the db into `backups/` with the SQLite backup API; keeps the newest `keep`; opens the source `mode=rw` (a missing db would be created empty) and leaves no file behind when it fails |
 | `backup_age()` | seconds since the newest copy was written (file time), None without a copy |
@@ -136,6 +148,12 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 
 | Function | What it does |
 |---|---|
+| `maps_page(q, commander)` | GET /maps (2.0.90, original 3.0.0/3.0.1): sets per system, folded, with Delete; newest `NEWEST` (20) without a search, a search up to `LIST_MAX` |
+| `_maps_statement(q, commander, limit)` | map sets whose system or body holds `q`, by `commander` (name part), newest upload first |
+| `_map_block(name, rows, back, open_all)`, `_map_row(row, back)` | a folded system and one table row of the Maps page; a deleted set shows its deletion time instead of Delete |
+| `delete_map(request, map_id, back)` | POST /maps/{id}/delete: `deleted_time`, `[]` points and centres, new map rev, `first_rev` kept; audit line `map <id> deleted` |
+| `_heads(*names)`, `_name_of(row)` | table head row, `row.name` or '' (original 3.0.1) |
+| `_home_counts(session)` | live deposits, deleted ones, newest upload, bodies with a live deposit, live map sets (the last two: original 3.0.1) |
 | `start()` | admin UI thread; off on a setting `deposits_login.settings_error()` names, when the host is not local, or the port taken |
 | `guard` | middleware: `_refusal`, then /login, /invite/ or a live session (else 303 to /login), security headers, HSTS over https; keeps who sends the request in `_admin` |
 | `_refusal(request)` | 403 proxy rules, 411 / 413 form over 16 KB before it is read, 403 POST from another site |
