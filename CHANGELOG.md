@@ -1,3 +1,26 @@
+## 2.0.88
+
+Three small things taken over from the original team server (2.3.0, 2.4.0, 2.4.2), no database
+change:
+
+- **`/robots.txt` on both apps** (original 2.4.2): `User-agent: * / Disallow: /`, open without
+  a login (`deposits_util.ROBOTS`, `guard` in `deposits_admin` lets the path through).
+- **Control room: Find of the day (FOD), Latest finds, Spots scouted** (original 2.3.0 and
+  2.4.0). `deposits_stats.py` comes from the original unchanged (`WORTH` = the plugin's median
+  worth per material, `find_of_the_day`, `latest`, `by_material`). The chart counts live
+  deposits by the time they were marked (UTC), ranges `12m`/`6m`/`3m`/`1m`/`1d` through
+  `?spots=`; the newest bar holds now.
+- **Page Statistics** (`/statistics`, admin side bar below Deposits; original 2.4.0): spots found
+  so far, not depleted, with 4 rigs or more, materials; per material a bar with the spots of 1 to
+  6 and more rigs, materials under `BAR_MIN` = 5 spots named in a line, missing materials in a
+  folded list. Rule in `PAGE_NEEDS`/`NAV_NEEDS`: `NEEDS_ADMIN`.
+- CSS for the chart and the statistics page is the original's block (`.chart`, `.plot`, `.col`,
+  `.fod`, `.finds`, `.stats`, `.share`, `.parts`, `.dot`, `.r1`-`.r6`).
+- Probed on a copy of the production db: `/statistics` 200 (229 spots, 227 not depleted, 13 with
+  4+ rigs, 38 of 38 materials), control room with `id="fod"`, `id="latest"`, `id="spots"`, all
+  five ranges 200, `/robots.txt` on both apps. Suites: phase1 67/67, sharing 65/65, requests
+  36/36, discord 31/31, spansh 40/40.
+
 ## 2.0.87
 
 - **Every shared find reaches the webhook, not just the first.** `send_webhooks` had a quiet

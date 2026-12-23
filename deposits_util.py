@@ -37,6 +37,9 @@ MATCH_DECIMALS = 4
 # two writers must not both get the same one.
 WRITE_LOCK = threading.Lock()
 
+# /robots.txt of both apps (2.4.2, from the original): no crawler on any path.
+ROBOTS = 'User-agent: *\nDisallow: /\n'
+
 # Newest copies kept in backups/ beside the db; 14 d at one a day.
 BACKUPS_KEPT = deposits_config.get('BACKUPS_KEPT', 14)
 

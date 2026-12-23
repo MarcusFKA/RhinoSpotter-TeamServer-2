@@ -173,6 +173,11 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_empty_bodies(session, hidden, main)` | `{system name: [Body]}` - the landable bodies with no deposit at all; a commander's login sees only systems its own names have finds in |
 | `_empty_body_block(body, open_all, hidden)` | one such body: type, ground, facts, mining locations, yield, "no deposit" (no table) |
 | `_waiting_requests()` | number behind "Requests" in the side bar (2.0.85): accounts with `approved_time` NULL |
+| `deposits_stats.py` | from the original 2.4.0 (2.0.88): `WORTH` (median Cr/t per material), `latest()`, `find_of_the_day()`, `by_material()` |
+| `statistics()` (`/statistics`) | page with the team's spots per material by rig count (2.0.88, original 2.4.0); `PAGE_NEEDS['/statistics'] = NEEDS_ADMIN` |
+| `_spot_edges()`, `_spot_counts()`, `_spots_section()` | the chart *Spots scouted* on the control room (2.0.88, original 2.3.0), ranges `SPOT_SPANS`, `?spots=` |
+| `_find_card()`, `_latest_section()` | control room cards *Find of the day* and *Latest finds* (2.0.88, original 2.4.0) |
+| `robots()` | `/robots.txt` on both apps, `deposits_util.ROBOTS` (2.0.88, original 2.4.2) |
 | `start_digest()`, `stop_digest()`, `_digest_loop()` | the daily summary's thread (2.0.87): `send_digests` every `DIGEST_WAIT_S` = 60 s, started in the lifespan |
 | `send_webhooks(session, group_id, kind, text, quiet=None)` | posts to the webhooks asking for `kind`; `quiet` (30 s brake) applies to a digest only - a find's `on_new` message always goes out (2.0.87) |
 | `_may_run_group(session, group_id)` | whether this login may change the group: an admin every group, a plain commander only the groups its own names own or administer (2.0.86) |

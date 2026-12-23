@@ -9,6 +9,7 @@ import asyncio
 import base64
 import collections
 import contextvars
+import bisect
 import datetime
 import hashlib
 import html
@@ -38,6 +39,7 @@ import deposits_migration
 import deposits_grounds
 import deposits_orm
 import deposits_sharing
+import deposits_stats
 import deposits_update
 import deposits_util
 
@@ -67,6 +69,20 @@ MEDALS = {4: 'bronze', 5: 'silver', 6: 'gold'}
 
 # Choices for "Team download" when adding a commander, d.
 TRIAL_DAYS = (3, 7, 14, 30, 90)
+
+# Statistics page (2.0.88, from the original 2.4.0): materials with fewer spots get no bar,
+# shares of 4 spots say nothing.
+BAR_MIN = 5
+
+# Statistics page: what the parts of a bar stand for, by rig count - 1.
+RIG_PARTS = ('1 rig', '2 rigs', '3 rigs', '4 rigs, bronze', '5 rigs, silver', '6+ rigs, gold')
+
+# Ranges of the chart on the control room: (bars, width of one; None: calendar months, text).
+SPOT_SPANS = {'12m': (12, None, '12 months'),
+              '6m': (26, datetime.timedelta(days=7), '6 months'),
+              '3m': (13, datetime.timedelta(days=7), '3 months'),
+              '1m': (30, datetime.timedelta(days=1), '30 days'),
+              '1d': (24, datetime.timedelta(hours=1), '24 hours')}
 
 logger = logging.getLogger('deposits_server')
 app = fastapi.FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -326,6 +342,72 @@ p { margin: 0; }
   color: var(--dim); text-decoration: none; font-size: 13px; }
 .side .up:hover { color: var(--accent); }
 
+/* Statistics page and the chart on the control room (2.0.88, from the original 2.3.0/2.4.0). */
+.filter { display: flex; gap: 8px; margin: 0 0 16px; }
+.filter a { padding: 6px 12px; border: 1px solid var(--edge); color: var(--soft);
+  text-decoration: none; }
+.filter a.on { background: var(--accent); border-color: var(--accent); color: #14181d; }
+.bar .filter { margin: 0 0 0 auto; }
+/* Reversed: a chart wider than the window opens at its newest bar. */
+.chart { display: flex; flex-direction: row-reverse; overflow-x: auto; padding: 40px 16px 8px; }
+.plot { position: relative; flex: 1 0 auto; display: flex; height: 160px; margin-bottom: 28px;
+  border-bottom: 1px solid var(--edge); }
+.plot.many { min-width: 900px; }
+.col { position: relative; flex: 1 1 0; display: flex; align-items: flex-end; padding: 0 1px; }
+.col b { flex: 1; max-width: 48px; margin: 0 auto; min-height: 2px; background: var(--accent);
+  border-radius: 3px 3px 0 0; }
+.col:hover b { background: #ffc777; }
+.col span { position: absolute; left: 50%; transform: translate(-50%, -3px);
+  font: 600 13px/1 "Segoe UI", system-ui, sans-serif; }
+.col small { position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%);
+  font: 11px/1 var(--mono); color: var(--dim); white-space: nowrap; }
+.col:hover::after { content: attr(data-tip); position: absolute; z-index: 1;
+  bottom: calc(100% + 8px); left: 0; padding: 4px 8px; background: var(--bg);
+  border: 1px solid var(--edge); font-size: 12px; white-space: nowrap; pointer-events: none; }
+.col.late::after { left: auto; right: 0; }
+.fod { padding: 1px 8px; background: var(--accent); color: #14181d; font-weight: 700;
+  letter-spacing: 0; }
+.stat.day { border-color: var(--accent); } .day b { font-size: 22px; line-height: 1.2; }
+.alarm { border: 2px solid var(--bad); } .alarm form { margin-left: auto; }
+.alarm .lamp { background: var(--bad); border-radius: 0; }
+.folded > summary { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline;
+  padding: 12px 16px; cursor: pointer; list-style: none; }
+.folded > summary::-webkit-details-marker { display: none; }
+.folded > summary::before { content: "\\25B8"; font-family: var(--mono); color: var(--accent); }
+.folded[open] > summary::before { content: "\\25BE"; }
+.folded > div { display: grid; gap: 12px; justify-items: start; padding: 0 16px 16px;
+  overflow-x: auto; }
+.finds { list-style: none; margin: 0; padding: 4px 16px; }
+.finds li { display: flex; flex-wrap: wrap; gap: 2px 16px; padding: 9px 0;
+  border-top: 1px solid var(--line); overflow-wrap: anywhere; } .finds li:first-child { border: 0; }
+.finds li > :first-child { flex: 2 1 250px; } .finds li > :nth-child(2) { flex: 2 1 220px; }
+.finds li > :nth-child(3) { flex: 0 0 120px; } .finds li > :last-child { flex: 0 0 84px; }
+/* 1 to 3 rigs: steps of one blue. 4, 5, 6 and more: bronze, silver, gold. */
+.r1 { background: #31588f; color: #fff; } .r2 { background: #4a8ad0; color: var(--bg); }
+.r3 { background: #8abff5; color: var(--bg); } .r4 { background: #d9722c; color: var(--bg); }
+.r5 { background: #f4f4f2; color: var(--bg); } .r6 { background: #ffc61a; color: var(--bg); }
+.dot { display: inline-block; width: 12px; height: 12px; margin-right: 8px; border-radius: 50%; }
+.stats { gap: 24px; padding: 24px; font-size: 15px; }
+.heads { display: flex; flex-wrap: wrap; gap: 12px 48px; } .heads p { display: grid; }
+.heads b { font: 600 32px/1.1 var(--mono); }
+.rigkey { display: flex; flex-wrap: wrap; gap: 6px 20px; color: var(--soft); font-size: 14px; }
+.share { display: grid; gap: 10px; list-style: none; margin: 0; padding: 0; }
+.share li { display: grid; grid-template-columns: 170px 48px minmax(0, 1fr); gap: 12px;
+  align-items: center; }
+.share li > b { text-align: right; } .parts { display: flex; gap: 2px; height: 28px; }
+.parts i { position: relative; min-width: 24px; display: grid; place-items: center;
+  font: 600 14px/1 "Segoe UI", system-ui, sans-serif; border-radius: 3px; }
+.parts i:hover::after { content: attr(data-tip); position: absolute; z-index: 1;
+  bottom: calc(100% + 6px); left: 0; padding: 4px 8px; background: var(--bg); color: var(--text);
+  border: 1px solid var(--edge); font-size: 12px; white-space: nowrap; pointer-events: none; }
+.parts i:nth-last-child(-n+2):not(:first-child):hover::after { left: auto; right: 0; }
+@media (max-width: 600px) {
+  main { padding: 24px 16px; } .stats { padding: 16px; } .heads { gap: 12px 28px; }
+  .col small { display: none; } .many .col small,
+  .col:nth-last-child(4n+1) small { display: block; }
+  .share li { grid-template-columns: minmax(0, 1fr) auto; } .parts { grid-column: 1 / 3; }
+  .parts i { min-width: 20px; } }
+.more summary { cursor: pointer; color: var(--accent); padding: 8px 0; }
 /* The start page (/): the same look without the side bar - it is the page the site is opened
    with, and during maintenance the one address that stays free (2.0.68). */
 .start { max-width: 620px; margin: 0 auto; padding: 8vh 24px; display: flex;
@@ -348,7 +430,8 @@ LOGO = ('<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#f0
 
 NAV = (('/home', 'Control room'), ('/maintenance', 'Maintenance'),
        ('/commanders', 'Commanders'), ('/accounts', 'Accounts'),
-       ('/groups', 'Groups'), ('/deposits', 'Deposits'), ('/requests', 'Requests'),
+       ('/groups', 'Groups'), ('/deposits', 'Deposits'), ('/statistics', 'Statistics'),
+       ('/requests', 'Requests'),
        ('/invitations', 'Invitations'), ('/home#backups', 'Backups'), ('/audit', 'Audit log'),
        ('/blacklist', 'Blacklist'), ('/discord', 'Discord'), ('/me', 'My profile'))
 
@@ -547,8 +630,8 @@ async def guard(request, call_next):
         return await call_next(request)
 
     is_open = (path in ('/', '/login', '/login/code', '/join', '/favicon.svg', '/favicon.ico',
-                        '/new.gif', '/discord/login', '/discord/callback', '/discord/start',
-                        '/clear-cookies')
+                        '/new.gif', '/robots.txt', '/discord/login', '/discord/callback',
+                        '/discord/start', '/clear-cookies')
                or path.startswith(links))
     who = None
 
@@ -684,6 +767,7 @@ NEEDS_ANY = 'any'            # everyone with a session
 NAV_NEEDS = {'/home': NEEDS_MAIN, '/maintenance': NEEDS_MAIN,
              '/commanders': NEEDS_ADMIN, '/accounts': NEEDS_ADMIN,
              '/groups': NEEDS_ADMIN, '/deposits': NEEDS_SPOTTER,
+             '/statistics': NEEDS_ADMIN,
              '/requests': NEEDS_ADMIN, '/invitations': NEEDS_ADMIN, '/home#backups': NEEDS_MAIN,
              '/audit': NEEDS_ADMIN, '/blacklist': NEEDS_MAIN, '/discord': NEEDS_MAIN,
              '/me': NEEDS_ANY}
@@ -709,6 +793,8 @@ PAGE_NEEDS = {
     # and run groups of its own names (2.0.83, the user's wish) - the page shows only those.
     '/groups': NEEDS_ANY,
     '/deposits': NEEDS_SPOTTER,
+    # Statistics shows the team's spots (numbers only, no locations): admin pages only (2.0.88).
+    '/statistics': NEEDS_ADMIN,
     '/groups/webhooks': NEEDS_COMMANDER,
 }
 
@@ -1275,6 +1361,12 @@ def new_gif():
                                       headers={'Cache-Control': 'public, max-age=86400'})
 
 
+@app.get('/robots.txt')
+def robots():
+    """No crawler anywhere (2.4.2, from the original); open without a login (guard)."""
+    return _text(deposits_util.ROBOTS, 200)
+
+
 @app.get('/favicon.ico')
 def favicon_ico():
     """The same mark as an .ico beside this module, read once and kept."""
@@ -1624,16 +1716,23 @@ def start_page():
 
 
 @app.get('/home')
-def control_room():
+def control_room(spots: str = ''):
     """Control room (the admin's overview), at /home since 2.0.68: the start page / stays free
-    for the maintenance page."""
+    for the maintenance page. 2.0.88: Find of the day, Latest finds and Spots scouted."""
     # A commander's own page is /deposits; the control room belongs to the admins.
     if _admin.get(None) not in ('', None):
         return _back('/deposits')
 
+    span = spots if spots in SPOT_SPANS else '3m'
+    now = _now()
+    edges = _spot_edges(span, now)
+
     with deposits_orm.SessionFactory() as session:
         live, deleted, newest = _home_counts(session)
         commanders, _, _ = _crew(session)
+        spot_counts = _spot_counts(session, edges)
+        finds = deposits_stats.latest(session, now)
+        best = deposits_stats.find_of_the_day(session, now)
 
     size_mb = os.path.getsize(deposits_orm.DB_FILEPATH) / 1e6
     copies = _backups()
@@ -1679,7 +1778,10 @@ def control_room():
 <span class="dim">{len(copies)} backups kept</span></div>
 <div class="card stat"><span class="label">Last backup</span><span id="last-backup">{last}</span>
 {backup_now}</div>
+{_find_card(best, now)}
 </div>
+{_latest_section(finds, best, now)}
+{_spots_section(span, edges, spot_counts)}
 <section id="backups"><div class="bar"><h2>Backups</h2>
 <span class="dim">The server backs up at start and every 24 h; 14 are kept.
 Undo a delete: restore one.</span></div>
@@ -1689,6 +1791,187 @@ Undo a delete: restore one.</span></div>
 {migration}
 {service} """, '/home')
 
+
+def _share_row(spots):
+    """Statistics page: one material as a bar, its parts the spots with 1 to 6 and more rigs."""
+    parts = ''
+    said = []
+    for rigs, count in enumerate(spots.rigs):
+        if rigs and count:
+            text = f'{count} with {RIG_PARTS[rigs - 1]}'
+            said.append(text)
+            parts += f'<i class="r{rigs}" style="flex:{count}" data-tip="{text}">{count}</i>'
+
+    return (f'<li><span>{_e(spots.material)}</span><b>{sum(spots.rigs[1:])}</b>'
+            f'<span class="parts" role="img" aria-label="{", ".join(said)}">{parts}</span></li>')
+
+
+@app.get('/statistics')
+def statistics():
+    """Spots found so far (2.0.88, from the original 2.4.0): totals, and per material how many
+    have 1 to 6 and more rigs."""
+    with deposits_orm.SessionFactory() as session:
+        materials, depleted = deposits_stats.by_material(session)
+
+    found = sum(spots.total for spots in materials)
+    medals = sum(sum(spots.rigs[min(MEDALS):]) for spots in materials)
+    no_rigs = sum(spots.rigs[0] for spots in materials)
+    names = {spots.material for spots in materials}
+    missing = [name for name in deposits_stats.WORTH if name not in names]
+    known = len(deposits_stats.WORTH)
+
+    heads = ((found, 'spots found so far'), (found - depleted, 'not depleted'),
+             (medals, f'with {min(MEDALS)} rigs or more'),
+             (f'{known - len(missing)} of {known}', 'materials'))
+    totals = ''.join(f'<p><b>{number}</b>{text}</p>' for number, text in heads)
+    key = ''.join(f'<span><i class="dot r{n}" aria-hidden="true"></i>{text}</span>'
+                  for n, text in enumerate(RIG_PARTS, 1))
+
+    rows = ''.join(_share_row(s) for s in materials if sum(s.rigs[1:]) >= BAR_MIN)
+    few = ', '.join(f'{_e(s.material)} {sum(s.rigs[1:])}'
+                    for s in materials if sum(s.rigs[1:]) < BAR_MIN)
+    notes = ''
+    if few:
+        notes += f'<p class="dim" id="few">Under {BAR_MIN} spots, too few for a bar: {few}.</p>'
+    if no_rigs:
+        notes += (f'<p class="dim" id="no-rigs">{_plural(no_rigs, "spot")} without a rig count: '
+                  f'only in the total.</p>')
+    if missing:
+        notes += (f'<details class="more" id="missing"><summary>'
+                  f'{_plural(len(missing), "material")} not found yet</summary>'
+                  f'<p>{", ".join(missing)}</p></details>')
+
+    return _page('Statistics', f"""<section class="panel stats"><div class="heads">{totals}</div>
+<div class="rigkey">{key}</div><ul class="share">{rows}</ul>{notes}</section>""", '/statistics')
+
+
+def _day(moment, now):
+    """Day of `moment` (UTC): Today, Yesterday or the date."""
+    days = (now.date() - moment.date()).days
+
+    return {0: 'Today', 1: 'Yesterday'}.get(days, f'{moment:%Y-%m-%d}')
+
+
+def _rigs_text(rigs):
+    """'3 rigs'; from 4 on with the medal as a dot and a word."""
+    if not rigs:
+        return 'rigs unknown'
+
+    medal = _medal(rigs)
+    if not medal:
+        return _plural(rigs, 'rig')
+
+    return f'<i class="dot r{min(rigs, 6)}" aria-hidden="true"></i>{rigs} rigs, {medal}'
+
+
+def _find_card(find, now):
+    """Status card of the find of the day; `find` None: no find yet."""
+    head = ('<div class="card stat day" id="fod"><span class="label">Find of the day '
+            '<span class="fod">FOD</span></span>')
+    if find is None:
+        return f'{head}<b>-</b><span class="dim">none yet</span></div>'
+
+    worth = f'{deposits_stats.WORTH[find.material]:,}'
+
+    return (f'{head}<b>{_e(find.material)}</b>'
+            f'<span class="dim">{_plural(find.rigs, "rig")} × {worth} Cr/t<br>'
+            f'<span class="clip">{_e(find.commander or "?")}, {_e(find.body or "?")}</span><br>'
+            f'{_day(find.found, now)}</span></div>')
+
+
+def _latest_section(finds, best, now):
+    """Control room: the newest finds; `best`, the find of the day, with its badge."""
+    if not finds:
+        return ''
+
+    rows = ''
+    for find in finds:
+        badge = ' <span class="fod">FOD</span>' if best and find.id == best.id else ''
+        rows += (f'<li><span><b>{_e(find.commander or "?")}</b> spotted '
+                 f'<b>{_e(find.material or "?")}</b>{badge}</span>'
+                 f'<span class="dim">{_e(find.body or "?")}</span>'
+                 f'<span>{_rigs_text(find.rigs)}</span>'
+                 f'<span class="dim">{_day(find.found, now)}</span></li>')
+
+    return ('<section id="latest"><h2>Latest finds</h2>'
+            f'<ul class="panel finds">{rows}</ul></section>')
+
+
+def _spot_edges(span, now):
+    """Start of every bar of a SPOT_SPANS range, oldest first, then the end of the newest (UTC).
+    The newest bar holds `now`."""
+    bars, width, _ = SPOT_SPANS[span]
+    if width is None:
+        month = now.year * 12 + now.month
+        return [datetime.datetime((m - 1) // 12, (m - 1) % 12 + 1, 1)
+                for m in range(month - bars + 1, month + 2)]
+
+    hour = now.replace(minute=0, second=0, microsecond=0)
+    if width < datetime.timedelta(days=1):
+        end = hour + width
+    else:
+        end = hour.replace(hour=0) + datetime.timedelta(days=1)
+
+    return [end - width * n for n in range(bars, -1, -1)]
+
+
+def _spot_counts(session, edges):
+    """Live deposits per bar, by the time they were marked (None: uploaded)."""
+    Deposit = deposits_orm.Deposit
+    scouted = sa.func.coalesce(Deposit.marked_time, Deposit.uploaded_time)
+    statement = (sa.select(scouted)
+                 .where(Deposit.deleted_time.is_(None))
+                 .where(scouted >= edges[0])
+                 .where(scouted < edges[-1]))
+
+    counts = [0] * (len(edges) - 1)
+    for moment in session.scalars(statement):
+        counts[bisect.bisect_right(edges, moment) - 1] += 1
+
+    return counts
+
+
+def _spots_section(span, edges, counts):
+    """Control room: bars of the spots scouted, each with its number, and filter links."""
+    width = SPOT_SPANS[span][1]
+    names, ticks = [], []
+    for start, end in zip(edges, edges[1:]):
+        if width is None:
+            names.append(f'{start:%Y-%m}')
+            ticks.append(f'{start:%Y-%m}')
+        elif width < datetime.timedelta(days=1):
+            names.append(f'{start:%Y-%m-%d %H:%M} to {end:%H:%M} UTC')
+            ticks.append(f'{start:%H:%M}')
+        else:
+            last = end - datetime.timedelta(days=1)
+            names.append(f'{start:%Y-%m-%d}' + (f' to {last:%Y-%m-%d}' if last > start else ''))
+            ticks.append(f'{start:%m-%d}')
+
+    # 86 %: the rest is for the number above the highest bar.
+    scale = 86 / max(1, *counts)
+    every = math.ceil(len(counts) / 12)
+    columns = ''
+    for n, count in enumerate(counts):
+        height = f'{count * scale:.1f}%'
+        bar = f'<b style="height:{height}"></b>' if count else ''
+        tick = f'<small>{ticks[n]}</small>' if (len(counts) - 1 - n) % every == 0 else ''
+        late = ' late' if n >= len(counts) / 2 else ''
+        tip = f'{_plural(count, "spot")} · {names[n]}'
+        columns += (f'<div class="col{late}" role="img" aria-label="{tip}" data-tip="{tip}">{bar}'
+                    f'<span style="bottom:{height}">{count}</span>{tick}</div>')
+
+    links = ''
+    for value in SPOT_SPANS:
+        here = ' class="on" aria-current="true"' if value == span else ''
+        links += f'<a href="/?spots={value}#spots"{here}>{value}</a>'
+
+    many = ' many' if len(counts) > 13 else ''
+
+    return f"""<section id="spots"><div class="bar"><h2>Spots scouted</h2>
+<span class="dim"><b id="spots-total">{sum(counts)}</b> in the last {SPOT_SPANS[span][2]},
+by the time they were marked (UTC)</span>
+<div class="filter" aria-label="Range">{links}</div></div>
+<div class="panel chart"><div class="plot{many}">{columns}</div></div></section>"""
 
 def _role_filter(commanders, waiting, role):
     """Links All / Admins / Users with their numbers; `role` ('', 'admin', 'user', 'waiting')

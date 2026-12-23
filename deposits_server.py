@@ -761,6 +761,12 @@ def _over_rate(commander_id):
         return False
 
 
+@app.get("/robots.txt")
+def robots():
+    """No crawler anywhere (2.4.2, from the original): deposits_util.ROBOTS."""
+    return fastapi.responses.PlainTextResponse(deposits_util.ROBOTS)
+
+
 @app.get("/health")
 def health():
     """Liveness for the admin or a monitor: no key, no data."""
