@@ -13,6 +13,7 @@ left out of a full download; points [] is refused (only the admin deletes); MAP_
 import datetime
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -24,6 +25,7 @@ sys.path.insert(0, REPO)
 sys.path.insert(0, HERE)
 import e2eout                                                            # noqa: E402
 
+import deposits_auth                                                    # noqa: E402
 import deposits_config                                                  # noqa: E402
 
 UPLOAD = f"http://127.0.0.1:{deposits_config.get('PORT', 9000)}"
@@ -92,6 +94,15 @@ def new_commander(name):
                                      sharing_default='team',
                                      access_key=deposits_util.access_key_hash(key), role_id=1)
         session.add(row)
+        session.flush()
+        account = deposits_orm.Account(name=name,
+                                       password_hash=deposits_auth.hash_password(PASSWORD),
+                                       must_change_pw=False,
+                                       approved_time=datetime.datetime.now(datetime.timezone.utc)
+                                       .replace(tzinfo=None))
+        session.add(account)
+        session.flush()
+        row.account_id = account.id
         session.commit()
         commander_id = row.id
 
@@ -270,6 +281,27 @@ def main():
     status, page = _admin_call(ADMIN + '/home')
     check('16', status == 200 and 'id="bodies"' in page and 'id="maps"' in page,
           f'control room has the Bodies and PML Maps cards (status {status})')
+
+    # 17. A plain commander sees Statistics and Maps (2.0.91) - but no Delete, and the POST is 403.
+    _jar.clear()
+    status, page = _admin_call(ADMIN + '/login', {'name': f'E2E Map {RUN} Anna',
+                                                  'password': PASSWORD})
+    check('17a', status == 200, f'a commander can log in ({status})')
+    status, page = _admin_call(ADMIN + '/maps')
+    check('17', status == 200 and 'Delete' not in page and 'Body 4' in page,
+          f'a commander sees the Maps page without Delete (status {status})')
+    status, page = _admin_call(ADMIN + '/statistics')
+    check('17b', status == 200 and 'spots found so far' in page,
+          f'a commander sees Statistics (status {status})')
+    nav = re.search(r'<nav aria-label="Sections">(.*?)</nav>', page or '', re.S)
+    links = re.findall(r'>([^<]+)</a>', nav.group(1)) if nav else []
+    check('17e', 'Statistics' in links and 'Maps' in links and 'Control room' not in links,
+          f'a commander has Statistics and Maps in the side bar [{links}]')
+    target2 = [row for row in map_rows(anna_id) if row[4]][0]
+    status, _ = _admin_call(ADMIN + f'/maps/{target2[0]}/delete', {'back': '/maps'})
+    check('17c', status == 403, f'a commander cannot delete a set (status {status})')
+    status, page = _admin_call(ADMIN + '/home')
+    check('17d', status == 403, f'a commander stays off the control room (status {status})')
 
     print(f'{len(lines) - failed}/{len(lines)} ok')
 

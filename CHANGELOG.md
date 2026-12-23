@@ -1,3 +1,21 @@
+## 2.0.91
+
+Two fixes from the user's own try after 2.0.90:
+
+- **The range buttons of *Spots scouted* did nothing.** They linked to `/?spots=1m#spots`, but
+  the control room has been at `/home` since 2.0.68 - `/?spots=` only sent the admin on to the
+  start page, and `/` forwards a main login to `/home` without the query. The links are
+  `/home?spots=...#spots` now (1m, 1h, 1d, 1w, 1m, 3m, 1y, all).
+- **Statistics and Maps are open to commanders** (the user's wish): `PAGE_NEEDS['/statistics']`
+  and `PAGE_NEEDS['/maps']` are `NEEDS_SPOTTER` (main login or any account with a live commander
+  name), and both links stand in `NAV_COMMANDER` (`NAV_NEEDS` the same). A plain commander sees
+  the numbers of Statistics and the shared ground on Maps **without** the Delete button -
+  `_map_row` only draws it for a login that may delete, and `POST /maps/{id}/delete` answers 403
+  for a commander without the admin role. The control room stays the main login's.
+- Suite `e2e/map_runner.py` now **30/30** (a commander logs in: Maps without Delete, Statistics,
+  both links in the side bar, POST 403, control room 403). phase1 67/67, sharing 65/65,
+  requests 36/36, discord 31/31, spansh 40/40, seen 24/24.
+
 ## 2.0.90
 
 **Team maps** (original 2.6.0, 3.0.0 and 3.0.1, plugin 9.0.0): a commander's driven ground on one

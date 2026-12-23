@@ -148,10 +148,10 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 
 | Function | What it does |
 |---|---|
-| `maps_page(q, commander)` | GET /maps (2.0.90, original 3.0.0/3.0.1): sets per system, folded, with Delete; newest `NEWEST` (20) without a search, a search up to `LIST_MAX` |
+| `maps_page(q, commander)` | GET /maps (2.0.90, original 3.0.0/3.0.1): sets per system, folded, with Delete; newest `NEWEST` (20) without a search, a search up to `LIST_MAX`; since 2.0.91 open to every commander (`NEEDS_SPOTTER`), the Delete only drawn for `NEEDS_ADMIN` |
 | `_maps_statement(q, commander, limit)` | map sets whose system or body holds `q`, by `commander` (name part), newest upload first |
 | `_map_block(name, rows, back, open_all)`, `_map_row(row, back)` | a folded system and one table row of the Maps page; a deleted set shows its deletion time instead of Delete |
-| `delete_map(request, map_id, back)` | POST /maps/{id}/delete: `deleted_time`, `[]` points and centres, new map rev, `first_rev` kept; audit line `map <id> deleted` |
+| `delete_map(request, map_id, back)` | POST /maps/{id}/delete (403 without the admin role, 2.0.91): `deleted_time`, `[]` points and centres, new map rev, `first_rev` kept; audit line `map <id> deleted` |
 | `_heads(*names)`, `_name_of(row)` | table head row, `row.name` or '' (original 3.0.1) |
 | `_home_counts(session)` | live deposits, deleted ones, newest upload, bodies with a live deposit, live map sets (the last two: original 3.0.1) |
 | `start()` | admin UI thread; off on a setting `deposits_login.settings_error()` names, when the host is not local, or the port taken |

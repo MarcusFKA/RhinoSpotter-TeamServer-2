@@ -437,7 +437,8 @@ NAV = (('/home', 'Control room'), ('/maintenance', 'Maintenance'),
        ('/blacklist', 'Blacklist'), ('/discord', 'Discord'), ('/me', 'My profile'))
 
 # A commander's own pages (role 'user'): no accounts, no other names, no log.
-NAV_COMMANDER = (('/deposits', 'My deposits'), ('/groups', 'Groups'), ('/me', 'My profile'),
+NAV_COMMANDER = (('/deposits', 'My deposits'), ('/groups', 'Groups'),
+                 ('/statistics', 'Statistics'), ('/maps', 'Maps'), ('/me', 'My profile'),
                  ('/groups/webhooks', 'Group webhooks'), ('/me/password', 'Password'))
 
 
@@ -780,7 +781,7 @@ NEEDS_ANY = 'any'            # everyone with a session
 NAV_NEEDS = {'/home': NEEDS_MAIN, '/maintenance': NEEDS_MAIN,
              '/commanders': NEEDS_ADMIN, '/accounts': NEEDS_ADMIN,
              '/groups': NEEDS_ADMIN, '/deposits': NEEDS_SPOTTER,
-             '/statistics': NEEDS_ADMIN, '/maps': NEEDS_ADMIN,
+             '/statistics': NEEDS_SPOTTER, '/maps': NEEDS_SPOTTER,
              '/requests': NEEDS_ADMIN, '/invitations': NEEDS_ADMIN, '/home#backups': NEEDS_MAIN,
              '/audit': NEEDS_ADMIN, '/blacklist': NEEDS_MAIN, '/discord': NEEDS_MAIN,
              '/me': NEEDS_ANY}
@@ -806,10 +807,12 @@ PAGE_NEEDS = {
     # and run groups of its own names (2.0.83, the user's wish) - the page shows only those.
     '/groups': NEEDS_ANY,
     '/deposits': NEEDS_SPOTTER,
-    # Statistics shows the team's spots (numbers only, no locations): admin pages only (2.0.88).
-    '/statistics': NEEDS_ADMIN,
-    # Maps shows the shared ground of every commander (3.0.0/3.0.1): admin pages only.
-    '/maps': NEEDS_ADMIN,
+    # Statistics shows the team's spots (numbers only, no locations). Since 2.0.91 every
+    # commander may see it (the user's wish); 2.0.88 had it admin-only.
+    '/statistics': NEEDS_SPOTTER,
+    # Maps shows the shared ground of every commander (3.0.0/3.0.1). Since 2.0.91 every
+    # commander may see it too - but the Delete stays the admin's (_may_delete_map).
+    '/maps': NEEDS_SPOTTER,
     '/groups/webhooks': NEEDS_COMMANDER,
 }
 
@@ -1852,9 +1855,12 @@ def _maps_statement(q, commander, limit):
 
 
 def _map_row(row, back):
-    """One table row of the Maps page; a Delete form unless already deleted. (Original 3.0.0.)"""
+    """One table row of the Maps page; a Delete form unless already deleted - and only for a
+    login that may delete (admin role; 2.0.91: a plain commander sees the Maps page too)."""
     if row.deleted_time:
         action = f'deleted {_e(_when(row.deleted_time))}'
+    elif not _allowed(NEEDS_ADMIN):
+        action = ''
     else:
         action = (f'<form method="post" action="/maps/{row.id}/delete">'
                   f'<input type="hidden" name="back" value="{_e(back)}">'
@@ -1923,6 +1929,11 @@ and a resend from that commander does not bring it back. Undo: restore a backup.
 
 @app.post('/maps/{map_id}/delete')
 def delete_map(request: fastapi.Request, map_id: int, back: str = fastapi.Form('/maps')):
+    """Delete a map set. The Maps page is open to every commander since 2.0.91; deleting is not:
+    only a login with the admin role (`NEEDS_ADMIN`)."""
+    if not _allowed(NEEDS_ADMIN):
+        return _not_allowed(_admin.get(None))
+
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         row = session.get(deposits_orm.MapSet, map_id)
         if row is None:
@@ -2095,7 +2106,9 @@ def _spots_section(span, edges, counts):
     links = ''
     for value in SPOT_SPANS:
         here = ' class="on" aria-current="true"' if value == span else ''
-        links += f'<a href="/?spots={value}#spots"{here}>{value}</a>'
+        # 2.0.91: the control room is /home since 2.0.68 - "/?spots=" only sent the admin on to
+        # the start page, so the range could not be switched.
+        links += f'<a href="/home?spots={value}#spots"{here}>{value}</a>'
 
     many = ' many' if len(counts) > 13 else ''
 
