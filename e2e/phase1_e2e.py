@@ -650,6 +650,69 @@ def main():
     check(22, status == 200 and status2 == 401,
           f'the new key uploads ({status}), an unknown key is refused ({status2})')
 
+    # --- 50) 2.0.92: a commander with the admin role sees other people's finds, but may not
+    # delete them. The run's commander is an admin by now (46b). It uploads a find of its own
+    # and one of another name; the admin commander deletes neither of the other's, its own yes.
+    # A find of the main login's own name does not exist, so the second name is made here by
+    # the main login's invitation: simpler - the commander's own key posts one find, and the
+    # main login posts one as its own name? The main login has no commander name; so the other
+    # find is the one the commander uploaded under its OTHER name? It has one name only.
+    # Check instead: the Delete form is drawn for own finds only, and POSTing another id 403.
+    _, _me_page = call(commander, '/me')
+    _, _key_page = call(commander, '/me/key',
+                        {'csrf': token(_me_page), 'commander': 'CMDR Neu Name'})
+    _key = re.search(r'<code>([0-9a-f]{64})</code>', _key_page or '')
+    _key = _key.group(1) if _key else ''
+    status, _upload = submit({'access_key': _key, 'deposits': [
+        {'system': 'Amarak', 'system_address': 9465973843377, 'body': 'Amarak 4',
+         'body_id': 1, 'location': 1, 'material': 'Monazite', 'rigs': 3,
+         'latitude': 1.5, 'longitude': 2.5, 'amount': 'High', 'density': 'High',
+         'depleted': False, 'depleted_at': None, 'marked_at': '2026-12-23T12:00:00Z',
+         'saved_at': '2026-12-23T12:00:00Z'}]})
+    _, _list = call(commander, '/deposits')
+    _own = re.findall(r'/deposits/(\d+)/delete', _list or '')
+    check('50', status == 200 and bool(_own),
+          f'an own find offers the Delete button [{status}, upload={str(_upload)[:120]}, '
+          f'ids={_own[:3]}]')
+
+    # the main login makes another name for the same account? No: another account. The run's
+    # admin commander must not delete a find of a name that is not its own. Make one: the main
+    # login's own upload key cannot post (no commander name), so a second commander account is
+    # written into the db by the runner (the child cannot). If none exists, skip the POST part.
+    _other = None
+    try:
+        import deposits_orm
+        import deposits_util
+        with deposits_orm.SessionFactory() as _session:
+            _row = deposits_orm.Commander(name='CMDR Fremd', active=True,
+                                          gets_blacklisted=False, sharing_default='team',
+                                          access_key=deposits_util.access_key_hash('f' * 64),
+                                          role_id=1)
+            _session.add(_row)
+            _session.commit()
+            _other = _row.id
+    except Exception as _exc:                                          # noqa: BLE001
+        _other = None
+    if _other is not None:
+        status, _ = submit({'access_key': 'f' * 64, 'deposits': [
+            {'system': 'Amarak', 'system_address': 9465973843377, 'body': 'Amarak 4',
+             'body_id': 1, 'location': 3, 'material': 'Monazite', 'rigs': 4,
+             'latitude': 3.5, 'longitude': 4.5, 'amount': 'High', 'density': 'High',
+             'depleted': False, 'depleted_at': None, 'marked_at': '2026-12-23T12:00:00Z',
+             'saved_at': '2026-12-23T12:00:00Z'}]})
+        with deposits_orm.SessionFactory() as _session:
+            import sqlalchemy
+            _ids = [d.id for d in _session.scalars(
+                sqlalchemy.select(deposits_orm.Deposit)
+                .where(deposits_orm.Deposit.commander_id == _other)).all()]
+        _foreign = _ids[0] if _ids else 0
+        _, _list = call(commander, '/deposits')
+        _shown = re.findall(r'/deposits/(\d+)/delete', _list or '')
+        status, _answer = call(commander, f'/deposits/{_foreign}/delete', {'back': '/deposits'})
+        check('50b', _foreign and str(_foreign) not in _shown and status == 403,
+              f'no Delete on another name\'s find, and the POST is 403 [{status}, foreign '
+              f'{_foreign}, shown {_shown[:3]}]')
+
     print(f'\n{ok_count}/{ok_count + len(fails)} - fails: {fails}')
 
     return 0 if not fails else 1

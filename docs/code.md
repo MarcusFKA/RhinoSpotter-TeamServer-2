@@ -187,6 +187,8 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `blacklist_add(name, address)` | POST /blacklist: name, address or both |
 | `blacklist_remove(id)` | POST /blacklist/{id}/remove: deposits no other entry hides get a new `rev`, so plugins past their old one download them |
 | `backup_now()` | POST /backup; main login only |
+| `_may_delete_name(session, request, commander)` | whether this login may delete finds of `commander`: the main login, or the account the name belongs to (2.0.92) |
+| `_may_delete_deposit(session, request, deposit)` | the same for one find; both routes answer 403 otherwise (2.0.92) |
 | `_delete(session, deposits)` | soft delete: `deleted_time` and a new `rev`, so plugins learn it by download |
 | `_home_counts(session)` | deposit numbers for the control room |
 | `_crew(session)` | commanders, number of deleted ones, deposits spotted by each |
@@ -211,7 +213,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `send_webhooks(session, group_id, kind, text, quiet=None)` | posts to the webhooks asking for `kind`; `quiet` (30 s brake) applies to a digest only - a find's `on_new` message always goes out (2.0.87) |
 | `_may_run_group(session, group_id)` | whether this login may change the group: an admin every group, a plain commander only the groups its own names own or administer (2.0.86) |
 | `groups_page()` | `/groups`: the main login and an admin see every group, a plain commander only its own (2.0.86); `NAV_COMMANDER` carries the link |
-| `_deposit_row(d, back, place)` | one table row on /deposits |
+| `_deposit_row(d, back, place)` | one table row on /deposits; `may_delete` (2.0.92): the Delete button only for the main login or the find's own name |
 | `_trial_until(trial)` | form value -> `trial_until` |
 | `_live_commander(session, id)` | commander not deleted, else 404 |
 | `_page(title, body, here)` | whole HTML page with side bar (`_nav` filtered by the login's rights, `_marked_off` adds the counts) |

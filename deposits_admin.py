@@ -4123,6 +4123,29 @@ def upload_database(request: fastapi.Request, file: fastapi.UploadFile | None = 
         f'The file is in the migration folder.'))
 
 
+def _may_delete_name(session, request, commander):
+    """Whether this login may delete finds of `commander`: the main login, or the account the
+    name belongs to (2.0.92)."""
+    if _is_main():
+        return True
+
+    return commander.account_id is not None and commander.account_id == request.state.account_id
+
+
+def _may_delete_deposit(session, request, deposit):
+    """Whether this login may delete `deposit`: the main login, or the account of the commander
+    who spotted it (2.0.92)."""
+    if _is_main():
+        return True
+
+    if deposit.commander_id is None:
+        return False
+
+    commander = session.get(deposits_orm.Commander, deposit.commander_id)
+
+    return commander is not None and _may_delete_name(session, request, commander)
+
+
 def _delete(session, deposits):
     """Mark `deposits` deleted with a new rev each; caller holds WRITE_LOCK and commits."""
     now = _now()
@@ -4444,13 +4467,17 @@ def _shares_after(session, deposit, wanted):
     return current + [share for share in wanted if share not in current]
 
 
-def _deposit_row(d, back, place, mine=False, groups=(), others=()):
+def _deposit_row(d, back, place, mine=False, groups=(), others=(), may_delete=False):
     """One table row of the Deposits page; a Delete form unless already deleted. `place`: most
     rigs at its location (_best_rigs). `mine`: the deposit is the spotter's own, so its sharing is
     changeable here; `groups` and `others`: what it may be shared with (_groups_of_names,
-    _others)."""
+    _others). `may_delete`: this login may delete the find - its own name's, or the main login
+    (2.0.92: a commander with the admin role saw the Delete button on other people's finds, and
+    the route deleted them)."""
     if d.deleted_time:
         action = f'deleted {_e(_when(d.deleted_time))}'
+    elif not may_delete:
+        action = ''
     else:
         action = (f'<form method="post" action="/deposits/{d.id}/delete">'
                   f'<input type="hidden" name="back" value="{_e(back)}">'
@@ -4641,8 +4668,10 @@ def _body_block(system_name, body, deposits, back, open_all, best, hidden):
     mine_ids = _SHARE_MINE.get() or set()
     groups = _SHARE_GROUPS.get() or ()
     others = _SHARE_OTHERS.get() or ()
+    main = _is_main()
     rows = ''.join(_deposit_row(d, back, best.get((d.system_id, d.body_id, d.location), 0),
-                                mine=d.id in mine_ids, groups=groups, others=others)
+                                mine=d.id in mine_ids, groups=groups, others=others,
+                                may_delete=main or d.id in mine_ids)
                    for d in deposits)
 
     return (f'<details class="body"{" open" if open_all else ""}>'
@@ -5056,9 +5085,11 @@ def find(request: fastapi.Request, q: str = '', commander: str = '', state: str 
     if len(rows) == LIST_MAX:
         capped = f'<p class="bad">Only the newest {LIST_MAX} shown: narrow the search.</p>'
 
-    # Deletes every deposit of theirs: not offered beside a filtered list.
+    # Deletes every deposit of theirs: not offered beside a filtered list, and only to the login
+    # that may delete them (2.0.92: the main login or the name's own account).
     bulk = ''
-    if owner is not None and not (state or since or medal):
+    if owner is not None and not (state or since or medal) and (
+            _is_main() or owner.id in {c.id for c in names}):
         bulk = _confirm(f'/commanders/{owner.id}/delete-deposits',
                         f'Delete every deposit {_e(owner.name)} spotted...',
                         owner.name, 'Delete all')
@@ -5283,11 +5314,16 @@ async def mark_depleted(request: fastapi.Request, deposit_id: int):
 
 @app.post('/deposits/{deposit_id}/delete')
 async def delete_one(request: fastapi.Request, deposit_id: int):
+    """Delete one find: only the login that owns the name which spotted it, or the main login
+    (2.0.92 - until then any login that could see a find could delete it)."""
     back = request.state.form.get('back', '/deposits')
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         deposit = session.get(deposits_orm.Deposit, deposit_id)
         if deposit is None:
             raise fastapi.HTTPException(404)
+
+        if not _may_delete_deposit(session, request, deposit):
+            return _not_allowed(_admin.get(None))
 
         if deposit.deleted_time is None:
             _delete(session, [deposit])
@@ -5299,6 +5335,8 @@ async def delete_one(request: fastapi.Request, deposit_id: int):
 
 @app.post('/commanders/{commander_id}/delete-deposits')
 async def delete_all(request: fastapi.Request, commander_id: int):
+    """Delete every find of one commander name: only that name's own login, or the main login
+    (2.0.92)."""
     confirm = request.state.form.get('confirm', '')
     Deposit = deposits_orm.Deposit
 
@@ -5306,6 +5344,9 @@ async def delete_all(request: fastapi.Request, commander_id: int):
         commander = session.get(deposits_orm.Commander, commander_id)
         if commander is None:
             raise fastapi.HTTPException(404)
+
+        if not _may_delete_name(session, request, commander):
+            return _not_allowed(_admin.get(None))
 
         if confirm.strip() != commander.name:
             return _page('Nothing deleted',

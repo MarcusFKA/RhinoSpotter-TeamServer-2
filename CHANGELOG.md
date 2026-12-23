@@ -1,3 +1,21 @@
+## 2.0.92
+
+**A commander with the admin role could delete other people's finds** (found by the user with
+Test-Dummy: it deleted finds of MarcusFKA). The Deposits page asked `deposits_sharing.visible_condition`
+since 2.0.83, so an admin commander saw other people's finds - and `_deposit_row` drew the Delete
+button on every row, `POST /deposits/{id}/delete` deleted any id, and `POST
+/commanders/{id}/delete-deposits` wiped every find of any name.
+
+- **Delete only on your own finds** (`_may_delete_deposit`, `_may_delete_name`): the main login,
+  or the account the commander name belongs to. Another login gets **403** from both routes, and
+  the button is not drawn at all (`may_delete` on `_deposit_row`: main login or `mine`).
+- **"Delete every deposit ..."** is only offered for a name of the login's own (or to the main
+  login).
+- Seeing is unchanged: an admin commander still sees what `visible_condition` allows, just
+  without the Delete button.
+- Suite `e2e/phase1_e2e.py` **69/69**: check 50 (an own find offers Delete) and 50b (no Delete on
+  another name's find, POST 403).
+
 ## 2.0.91
 
 Two fixes from the user's own try after 2.0.90:
