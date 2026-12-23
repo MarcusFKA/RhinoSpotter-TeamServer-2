@@ -1,3 +1,38 @@
+## 2.0.89
+
+**Seen materials** (original 2.5.0 and 2.5.2, plugin 8.7.3): a commander's materials seen at a
+mining location, without a deposit. Database 2.0.19 (new table `seen`, `deposits_cli.py upgrade`).
+
+- **`/submit` takes `"seen"`** beside `"deposits"`: a list of sets, each with `system`, `body`,
+  `location` (1..999), `materials` (surface materials, no material twice) and `saved_at`. Unknown
+  keys are ignored; a bad set is skipped, the rest of the batch stored. `"seen"` not a list or
+  `"seen_after"` not an integer never fails a request. Over `MAX_BATCH` (50) sets: 413.
+- **The 200 answer now names `"features": ["seen", "seen_owner"]`.** A plugin 8.7.3 sends `"seen"`
+  only when the answer says the server takes it - before, the fork named no `features` at all.
+- **One row per material in table `seen`** (`deposits_orm.Seen`), on its own counter `seen_rev`
+  (not `deposit.rev`): a material new to the set is added, a dropped one gets `deleted_time` and
+  a new rev, one sent again loses it; the other live rows of the location take a new rev too
+  (`_resend_unchanged`), so a download carries the location's whole set. A resend is no change;
+  a set older than the stored one (`saved_at`) is ignored; `[]` deletes the whole set.
+- **A location belongs to the first commander with live rows there** (original 2.5.2): a set of
+  another commander at that location is skipped (`seen_counts.skipped`, log line). A location
+  emptied with `[]` is free again.
+- **Download:** `seen_after` (or `seen_after=0`) gives the rows after that rev, `PAGE` (200) at a
+  time, with `seen_rev`, `seen_more` and `seen`; `"deleted": true` only on a deleted row (a full
+  download lists no deleted rows), `"mine": true` only on the asker's own. Blacklisted systems
+  are hidden unless the commander has `gets_blacklisted`, as for deposits.
+- **`SEEN_PER_DAY`** (default 2000, `deposits_config`): more new seen rows than that in 24 h
+  answers 429 for the whole batch and stores nothing.
+- **`deposits_util.top_seen_rev`**, `deposits_orm.Seen`, `DB_VERSION` 2.0.19; `pending_upgrade`
+  now names every missing table, not only the lookups (so `create seen` shows up).
+- **Suite `e2e/seen_runner.py`** (24 checks, own server and db under `e2e/out/seen_e2e/`, no
+  network): features, one row per material, resend, drop and return, `[]`, free location, other
+  commander's location skipped, older `saved_at`, bad set, unknown key, bad `seen`/`seen_after`,
+  `seen_rev`, download with `mine`, deleted rows in a full download, 429 over the daily limit,
+  413 over `MAX_BATCH`, blacklist hidden and back. Probed on a copy of the production db:
+  `upgrade` adds `seen` and takes `db_version` 2.0.18 -> 2.0.19, deposits untouched (230 rows).
+  Suites: phase1 67/67, sharing 65/65, requests 36/36, discord 31/31, spansh 40/40.
+
 ## 2.0.88
 
 Three small things taken over from the original team server (2.3.0, 2.4.0, 2.4.2), no database

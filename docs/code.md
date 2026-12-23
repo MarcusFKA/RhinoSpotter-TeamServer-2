@@ -44,7 +44,8 @@ answer with `changes` (download).
 
 Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is logged in), `System` (by `address`, name not unique), `Body` (per system, by `journal_id`),
 `Material`, `Density`, `Amount`, `Terrain`, `Role`, `Commander`, `ImportState`,
-`Deposit` (one row per deposit), `Blacklist` (systems in no download), `UploadToken`, `Setting`.
+`Deposit` (one row per deposit), `Blacklist` (systems in no download), `UploadToken`, `Setting`,
+`Seen` (2.0.89, original 2.5.0: one row per commander, body, location, material of a seen set).
 
 
 ## deposits_server
@@ -54,7 +55,16 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `submit(data)` | POST /submit: check, authenticate, rate limit, store, answer counts + token + rev or download page |
 | `health()` | GET /health: `{"status": "ok"}`, no key |
 | `limit_body` | middleware: 411 without Content-Length, 413 over `MAX_BODY`, before the body is read |
-| `_check_request(data)` | the request's own fields: `access_key` (whitespace around it trimmed), `deposits`, `after`, `features`; 401 / 400 / 413 |
+| `_check_request(data)` | the request's own fields: `access_key` (whitespace around it trimmed), `deposits`, `after`, `features`, `seen`, `seen_after`; 401 / 400 / 413 (`seen`/`seen_after` never fail: not a list / not an integer is logged and read as not sent) |
+| `clean_seen(entry)` | one posted seen set -> fields dict, or None + reason (2.0.89, original 2.5.0). Unknown keys ignored |
+| `_place(entry)` | `system`, `body`, `system_address`, `body_id`, `saved_at` of a seen set; `saved_at` within 2014-12-16 .. now + 24 h |
+| `store_seen(session, commander, fields, now)` | this commander's set at one location replaces the stored one: add, `deleted_time`, back; each change takes the next seen rev; a location with live rows of another commander is skipped (original 2.5.2) |
+| `_store_seen(session, commander, seen, counts, now)` | `clean_seen` + `store_seen` per set, adds to `seen_counts`; returns new rows |
+| `_resend_unchanged(rows, start, rev)` | live rows still at or below the top seen rev before the change take a new rev, so a download carries the whole set |
+| `seen_changes(session, commander_id, after)` | seen download page: rows with `rev > after`, at most `PAGE`, `seen_more`; deleted rows with `"deleted"` only past a full download's start (`_seen_full`); blacklist as for deposits |
+| `_seen_entry(row, commander_id)` | one seen row as the download sends it; `"mine"` only on the asker's own |
+| `_seen_today(session, commander, now)` | seen rows this commander added in the last 24 h (`SEEN_PER_DAY`, 429) |
+| `FEATURES` | `['seen', 'seen_owner']` sent in every 200 (original 2.5.0); a plugin 8.7.3 sends `seen` only then |
 | `_over_rate(commander_id)` | True after `RATE_PER_MIN` requests in 60 s |
 | `_write_batch(...)` | under `WRITE_LOCK`: re-check the commander, store every entry, daily limit (429), issue token, commit or roll back the whole batch |
 | `_new_today(session, commander, now)` | fresh new deposits of this commander in the last 24 h |
@@ -116,6 +126,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `lookup(session, model, name)` | row by name or None, cached for the session |
 | `blacklisted_systems(session, entry_id)` | ids of the system rows the blacklist hides, by name (any case) or address; the one filter of every download |
 | `top_rev(session)` | highest `rev`, 0 for none |
+| `top_seen_rev(session)` | highest `seen.rev`, 0 for none (2.0.89, original 2.5.0) |
 | `next_rev(session)` | `top_rev` + 1; caller holds `WRITE_LOCK` |
 | `backup(keep)` | copy the db into `backups/` with the SQLite backup API; keeps the newest `keep`; opens the source `mode=rw` (a missing db would be created empty) and leaves no file behind when it fails |
 | `backup_age()` | seconds since the newest copy was written (file time), None without a copy |

@@ -782,6 +782,13 @@ def top_rev(session):
     return session.scalar(statement) or 0
 
 
+def top_seen_rev(session):
+    """max(seen.rev), 0 for none (original 2.5.0: seen rows count on their own counter)."""
+    statement = sa.select(sa.func.max(deposits_orm.Seen.rev))
+
+    return session.scalar(statement) or 0
+
+
 def next_rev(session):
     """top_rev + 1. Callers hold deposits_server.WRITE_LOCK so two requests cannot share one."""
     return top_rev(session) + 1
